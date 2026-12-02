@@ -21,6 +21,7 @@ import threading
 import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -81,6 +82,8 @@ KNOWLEDGE_RETRIEVAL_SETTINGS_KEYS = {
 }
 KNOWLEDGE_ACCESS_DENIED_MESSAGE = "你当前没有访问该问题相关知识库内容的权限。"
 WORKFLOW_MAX_NODES = 30
+WORKFLOW_MAX_PARALLEL_NODES = 8
+WORKFLOW_MAX_EDGES = WORKFLOW_MAX_NODES * 4
 WORKFLOW_MAX_INPUT_CHARS = 12_000
 WORKFLOW_MAX_OUTPUT_CHARS = 50_000
 MODEL_PROMPT_MAX_CHARS = 20_000
@@ -3265,7 +3268,7 @@ def build_agent(
 
 
 def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
-    """校验并标准化顺序工作流节点配置。
+    """校验并标准化工作流节点配置。
 
     @param nodes 管理端提交的节点数组
     @return 可持久化的节点配置
@@ -3274,7 +3277,7 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
     if not isinstance(nodes, list) or not nodes or len(nodes) > WORKFLOW_MAX_NODES:
         raise ValueError(f"工作流节点数量必须在 1 到 {WORKFLOW_MAX_NODES} 个之间。")
     normalized: list[dict[str, Any]] = []
-    allowed_types = {"agent", "knowledge", "http"}
+    allowed_types = {"agent", "knowledge", "http", "condition"}
     seen_node_names: set[str] = set()
     seen_node_ids: set[str] = set()
     for index, raw_node in enumerate(nodes, start=1):
@@ -3283,7 +3286,7 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
         node_type = raw_node.get("type")
         name = raw_node.get("name") or f"节点 {index}"
         config = raw_node.get("config") or {}
-        if node_type not in allowed_types:
+        if not isinstance(node_type, str) or node_type not in allowed_types:
             raise ValueError(f"第 {index} 个节点类型不支持。")
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
             raise ValueError(f"第 {index} 个节点名称长度无效。")
@@ -3310,7 +3313,7 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
             if isinstance(max_results, bool) or not isinstance(max_results, int) or not 1 <= max_results <= 20:
                 raise ValueError(f"第 {index} 个知识库节点返回数量必须在 1 到 20 之间。")
             clean_config = {"query": query.strip(), "folder_ids": normalized_folders, "max_results": max_results}
-        else:
+        elif node_type == "http":
             tool_id = config.get("tool_id")
             if not isinstance(tool_id, str):
                 raise ValueError(f"第 {index} 个 HTTP 节点必须选择工具。")
@@ -3322,6 +3325,16 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
             if not isinstance(parameters, dict):
                 raise ValueError(f"第 {index} 个 HTTP 节点参数必须是 JSON 对象。")
             clean_config = {"tool_id": tool_id, "parameters": parameters}
+        else:
+            operator = config.get("operator", "contains")
+            value = config.get("value", "")
+            if not isinstance(operator, str) or operator not in {"contains", "not_contains", "equals", "not_equals"}:
+                raise ValueError(f"第 {index} 个条件节点运算符无效。")
+            if not isinstance(value, str) or len(value) > WORKFLOW_MAX_INPUT_CHARS:
+                raise ValueError(f"第 {index} 个条件节点比较内容无效。")
+            if not value.strip():
+                raise ValueError(f"第 {index} 个条件节点比较内容不能为空。")
+            clean_config = {"operator": operator, "value": value}
         try:
             node_id = str(uuid.UUID(str(raw_node.get("id") or uuid.uuid4())))
         except ValueError as exc:
@@ -3338,6 +3351,121 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
             "config": clean_config,
         })
     return normalized
+
+
+def normalize_workflow_graph(value: Any) -> dict[str, Any]:
+    """校验工作流 DAG，并将旧版顺序节点列表转换为等价的线性图。
+
+    @param value 新版节点与连线对象，或旧版节点列表
+    @return 包含标准节点、连线和确定性执行层级的图
+    @throws ValueError 图中存在无效节点、连线或循环依赖
+    """
+    legacy_nodes = isinstance(value, list)
+    if legacy_nodes:
+        nodes = normalize_workflow_nodes(value)
+        for index, node in enumerate(nodes):
+            node["position"] = {"x": 100 + index * 300, "y": 100}
+        edges = [
+            {"id": str(uuid.uuid4()), "source": nodes[index]["id"], "target": nodes[index + 1]["id"],
+             "source_handle": "output"}
+            for index in range(len(nodes) - 1)
+        ]
+    elif isinstance(value, dict):
+        raw_nodes = value.get("nodes")
+        nodes = normalize_workflow_nodes(raw_nodes)
+        edges = value.get("edges")
+        if not isinstance(edges, list) or len(edges) > WORKFLOW_MAX_EDGES:
+            raise ValueError("工作流连线数量无效。")
+        raw_positions = value.get("positions", {})
+        if not isinstance(raw_positions, dict):
+            raw_positions = {}
+        if isinstance(raw_nodes, list):
+            raw_positions = {
+                **{item.get("id"): item.get("position") for item in raw_nodes if isinstance(item, dict)},
+                **raw_positions,
+            }
+        for index, node in enumerate(nodes):
+            node["position"] = normalize_workflow_position(raw_positions.get(node["id"], {}), index)
+    else:
+        raise ValueError("工作流图格式无效。")
+
+    node_ids = {node["id"] for node in nodes}
+    normalized_edges = []
+    seen_edges = set()
+    incoming = {node_id: 0 for node_id in node_ids}
+    adjacency = {node_id: [] for node_id in node_ids}
+    for index, edge in enumerate(edges, start=1):
+        if not isinstance(edge, dict):
+            raise ValueError(f"第 {index} 条连线格式无效。")
+        source = edge.get("source")
+        target = edge.get("target")
+        source_handle = edge.get("source_handle", "output")
+        if (
+            not isinstance(source, str)
+            or not isinstance(target, str)
+            or source not in node_ids
+            or target not in node_ids
+            or source == target
+        ):
+            raise ValueError(f"第 {index} 条连线的起点或终点无效。")
+        source_node = next(node for node in nodes if node["id"] == source)
+        allowed_handles = {"true", "false"} if source_node["type"] == "condition" else {"output"}
+        if not isinstance(source_handle, str) or source_handle not in allowed_handles:
+            raise ValueError(f"第 {index} 条连线的出口无效。")
+        if edge.get("target_handle", "input") != "input":
+            raise ValueError(f"第 {index} 条连线的入口无效。")
+        pair = (source, target, source_handle)
+        if pair in seen_edges:
+            raise ValueError("工作流中不能存在重复连线。")
+        seen_edges.add(pair)
+        normalized_edges.append({
+            "id": str(uuid.uuid4()),
+            "source": source,
+            "target": target,
+            "source_handle": source_handle,
+            "target_handle": "input",
+        })
+        incoming[target] += 1
+        adjacency[source].append(target)
+
+    ready = [node["id"] for node in nodes if incoming[node["id"]] == 0]
+    levels = []
+    visited = 0
+    while ready:
+        level = ready
+        levels.append(level)
+        ready = []
+        for node_id in level:
+            visited += 1
+            for target in adjacency[node_id]:
+                incoming[target] -= 1
+                if incoming[target] == 0:
+                    ready.append(target)
+    if visited != len(nodes):
+        raise ValueError("工作流连线形成循环，请调整节点依赖。")
+    return {
+        "nodes": nodes,
+        "edges": normalized_edges,
+        "levels": levels,
+    }
+
+
+def normalize_workflow_position(value: Any, index: int) -> dict[str, int]:
+    """限制画布节点坐标在可用范围内。
+
+    @param value 节点坐标对象
+    @param index 节点在图中的稳定序号
+    @return 经过范围校验的整数坐标
+    """
+    if not isinstance(value, dict):
+        value = {}
+    position = {}
+    for axis, fallback in (("x", 100 + index % 4 * 300), ("y", 100 + index // 4 * 190)):
+        coordinate = value.get(axis, fallback)
+        if isinstance(coordinate, bool) or not isinstance(coordinate, (int, float)) or not 0 <= coordinate <= 10000:
+            raise ValueError("工作流节点坐标必须在 0 到 10000 之间。")
+        position[axis] = round(coordinate)
+    return position
 
 
 def validate_workflow_resources(nodes: list[dict[str, Any]], agent_id: str) -> None:
@@ -3365,15 +3493,16 @@ def validate_workflow_resources(nodes: list[dict[str, Any]], agent_id: str) -> N
 
 
 def public_workflow(row: sqlite3.Row) -> dict[str, Any]:
-    """构造工作流管理页可展示的配置，不隐藏节点编排内容。"""
-    nodes = json.loads(row["nodes_json"])
+    """构造工作流管理页可展示的节点与连线配置。"""
+    graph = normalize_workflow_graph(json.loads(row["nodes_json"]))
     return {
         "id": row["id"],
         "agent_id": row["agent_id"],
         "name": row["name"],
         "description": row["description"],
-        "nodes": nodes,
-        "node_count": len(nodes),
+        "nodes": graph["nodes"],
+        "edges": graph["edges"],
+        "node_count": len(graph["nodes"]),
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -3393,10 +3522,14 @@ def run_workflow_execution(
     allow_unpublished: bool = False,
     conversation_id: str | None = None,
 ) -> dict[str, Any]:
-    """通过 Agno Workflow 顺序执行流程并实时校验资源授权。
+    """按工作流 DAG 依赖执行节点，并并行运行互不依赖的节点。
 
-    @param allow_unpublished 仅允许受超级管理员保护的预览路由执行草稿或停用流程
+    @param workflow_id 工作流 UUID
+    @param initial_input 流程入口文本
+    @param user 当前调用者身份
+    @param allow_unpublished 是否允许管理员预览未发布流程
     @param conversation_id 关联持久化会话；预览流程为空
+    @return 节点执行详情、终端节点结果和知识来源
     """
     with database_connection() as connection:
         row = connection.execute(
@@ -3406,136 +3539,183 @@ def run_workflow_execution(
     if row is None or (row["status"] != "published" and not allow_unpublished):
         raise HTTPException(status_code=404, detail="工作流不存在或尚未发布。")
     workflow_agent_id = row["agent_id"]
-    nodes = normalize_workflow_nodes(json.loads(row["nodes_json"]))
+    graph = normalize_workflow_graph(json.loads(row["nodes_json"]))
+    nodes = graph["nodes"]
+    nodes_by_id = {node["id"]: node for node in nodes}
+    incoming_edges = {node["id"]: [] for node in nodes}
+    outgoing_edges = {node["id"]: [] for node in nodes}
+    for edge in graph["edges"]:
+        incoming_edges[edge["target"]].append(edge)
+        outgoing_edges[edge["source"]].append(edge)
+
     is_super_admin = user["role"] == SUPER_ADMIN_ROLE
     knowledge_sources: set[str] = set()
-    from agno.workflow import Step, Workflow
 
-    workflow_steps = []
-    for node in nodes:
-        def execute_node(step_input: Any, configured_node: dict[str, Any] = node) -> str:
-            current_scope = (
-                {"knowledge_folder": set(), "http_tool": set()}
-                if is_super_admin
-                else get_user_resource_scope(user["id"])
+    def execute_node(node: dict[str, Any], previous_output: str) -> tuple[str, str | None]:
+        current_scope = (
+            {"knowledge_folder": set(), "http_tool": set()}
+            if is_super_admin
+            else get_user_resource_scope(user["id"])
+        )
+        config = node["config"]
+        if node["type"] == "agent":
+            prompt = workflow_template(config["prompt"], initial_input, previous_output)
+            agent = build_agent(
+                workflow_agent_id,
+                deep_thinking=config["deep_thinking"],
+                allowed_tool_ids=None if is_super_admin else current_scope["http_tool"],
+                invoking_user=user,
+                conversation_id=conversation_id,
             )
-            config = configured_node["config"]
-            current_input = step_input.get_input_as_string() or initial_input
-            previous_output = str(step_input.previous_step_content or "")
-            if configured_node["type"] == "agent":
-                prompt = workflow_template(config["prompt"], current_input, previous_output)
-                agent = build_agent(
-                    workflow_agent_id,
-                    deep_thinking=config["deep_thinking"],
-                    allowed_tool_ids=None if is_super_admin else current_scope["http_tool"],
-                    invoking_user=user,
-                    conversation_id=conversation_id,
-                )
-                result = agent.run(prompt, stream=False)
-                output = str(getattr(result, "content", result) or "").strip()
-            elif configured_node["type"] == "knowledge":
-                requested_folders = set(config["folder_ids"])
-                allowed_folders = (
-                    requested_folders
-                    if requested_folders
-                    else None if is_super_admin
-                    else current_scope["knowledge_folder"]
-                )
-                if requested_folders and not is_super_admin and requested_folders - current_scope["knowledge_folder"]:
-                    raise HTTPException(status_code=403, detail=f"工作流节点“{configured_node['name']}”包含未授权知识库目录。")
-                query = workflow_template(config["query"], current_input, previous_output)
-                documents = search_knowledge_with_log(
-                    query,
-                    workflow_agent_id,
-                    config["max_results"],
-                    allowed_folders,
+            result = agent.run(prompt, stream=False)
+            output = str(getattr(result, "content", result) or "").strip()
+            branch = None
+        elif node["type"] == "knowledge":
+            requested_folders = set(config["folder_ids"])
+            allowed_folders = (
+                requested_folders
+                if requested_folders
+                else None if is_super_admin
+                else current_scope["knowledge_folder"]
+            )
+            if requested_folders and not is_super_admin and requested_folders - current_scope["knowledge_folder"]:
+                raise HTTPException(status_code=403, detail=f"工作流节点“{node['name']}”包含未授权知识库目录。")
+            query = workflow_template(config["query"], initial_input, previous_output)
+            documents = search_knowledge_with_log(
+                query,
+                workflow_agent_id,
+                config["max_results"],
+                allowed_folders,
+                user,
+                conversation_id,
+            )
+            knowledge_sources.update(
+                document["source_id"] for document in documents if document.get("source_id")
+            )
+            output = "\n\n".join(
+                f"【{document['source_name']}】\n{document['content']}" for document in documents
+            ) or "当前授权知识库中没有找到相关资料。"
+            branch = None
+        elif node["type"] == "http":
+            tool_id = config["tool_id"]
+            if not is_super_admin and tool_id not in current_scope["http_tool"]:
+                raise HTTPException(status_code=403, detail=f"工作流节点“{node['name']}”使用了未授权 HTTP 工具。")
+            tool_row = get_http_tool_row(tool_id, workflow_agent_id)
+            if not tool_row["enabled"]:
+                raise HTTPException(status_code=409, detail=f"工作流节点“{node['name']}”使用的工具已停用。")
+            tool_config = validate_http_tool_configuration({
+                "name": tool_row["name"], "description": tool_row["description"],
+                "method": tool_row["method"], "url": tool_row["url"],
+                "parameters": json.loads(tool_row["parameters_json"]),
+                "headers": json.loads(tool_row["headers_json"]),
+            })
+            parameters = {
+                key: workflow_template(value, initial_input, previous_output) if isinstance(value, str) else value
+                for key, value in config["parameters"].items()
+            }
+            tool_started_at = time.perf_counter()
+            try:
+                tool_result = execute_http_tool(tool_config, parameters)
+                record_agent_call(
                     user,
+                    "http_tool",
+                    tool_config["name"],
+                    "success",
+                    int((time.perf_counter() - tool_started_at) * 1000),
+                    conversation_id=conversation_id,
+                    details={"status_code": tool_result["status_code"], "workflow_node": node["name"]},
+                    agent_id=workflow_agent_id,
+                )
+                output = json.dumps(tool_result, ensure_ascii=False)
+            except Exception as exc:
+                record_agent_call(
+                    user,
+                    "http_tool",
+                    tool_config["name"],
+                    "failed",
+                    int((time.perf_counter() - tool_started_at) * 1000),
+                    type(exc).__name__,
                     conversation_id,
+                    {"workflow_node": node["name"]},
+                    workflow_agent_id,
                 )
-                knowledge_sources.update(
-                    document["source_id"] for document in documents if document.get("source_id")
-                )
-                output = "\n\n".join(
-                    f"【{document['source_name']}】\n{document['content']}" for document in documents
-                ) or "当前授权知识库中没有找到相关资料。"
-            else:
-                tool_id = config["tool_id"]
-                if not is_super_admin and tool_id not in current_scope["http_tool"]:
-                    raise HTTPException(status_code=403, detail=f"工作流节点“{configured_node['name']}”使用了未授权 HTTP 工具。")
-                tool_row = get_http_tool_row(tool_id, workflow_agent_id)
-                if not tool_row["enabled"]:
-                    raise HTTPException(status_code=409, detail=f"工作流节点“{configured_node['name']}”使用的工具已停用。")
-                tool_config = validate_http_tool_configuration({
-                    "name": tool_row["name"], "description": tool_row["description"],
-                    "method": tool_row["method"], "url": tool_row["url"],
-                    "parameters": json.loads(tool_row["parameters_json"]),
-                    "headers": json.loads(tool_row["headers_json"]),
-                })
-                parameters = {
-                    key: workflow_template(value, current_input, previous_output) if isinstance(value, str) else value
-                    for key, value in config["parameters"].items()
-                }
-                tool_started_at = time.perf_counter()
-                try:
-                    tool_result = execute_http_tool(tool_config, parameters)
-                    record_agent_call(
-                        user,
-                        "http_tool",
-                        tool_config["name"],
-                        "success",
-                        int((time.perf_counter() - tool_started_at) * 1000),
-                        conversation_id=conversation_id,
-                        details={"status_code": tool_result["status_code"], "workflow_node": configured_node["name"]},
-                        agent_id=workflow_agent_id,
-                    )
-                    output = json.dumps(tool_result, ensure_ascii=False)
-                except Exception as exc:
-                    record_agent_call(
-                        user,
-                        "http_tool",
-                        tool_config["name"],
-                        "failed",
-                        int((time.perf_counter() - tool_started_at) * 1000),
-                        type(exc).__name__,
-                        conversation_id,
-                        {"workflow_node": configured_node["name"]},
-                        workflow_agent_id,
-                    )
-                    raise
-            if len(output) > WORKFLOW_MAX_OUTPUT_CHARS:
-                output = output[:WORKFLOW_MAX_OUTPUT_CHARS] + "\n[工作流输出已截断]"
-            return output
+                raise
+            branch = None
+        else:
+            compare_value = previous_output or initial_input
+            expected = config["value"]
+            operator = config["operator"]
+            matched = {
+                "contains": expected in compare_value,
+                "not_contains": expected not in compare_value,
+                "equals": compare_value.strip() == expected,
+                "not_equals": compare_value.strip() != expected,
+            }[operator]
+            output = "条件成立" if matched else "条件不成立"
+            branch = "true" if matched else "false"
 
-        workflow_steps.append(Step(name=node["name"], step_id=node["id"], executor=execute_node, max_retries=0))
+        if len(output) > WORKFLOW_MAX_OUTPUT_CHARS:
+            output = output[:WORKFLOW_MAX_OUTPUT_CHARS] + "\n[工作流输出已截断]"
+        return output, branch
 
-    workflow = Workflow(
-        name=row["name"],
-        description=row["description"],
-        steps=workflow_steps,
-        telemetry=False,
-    )
-    result = workflow.run(input=initial_input, user_id=user["id"])
-    if not result or getattr(result, "status", None) != "COMPLETED":
-        raise RuntimeError(getattr(result, "error", None) or "工作流执行失败。")
-    steps = [
-        {
-            "index": index,
-            "node_id": step.step_id,
-            "name": step.step_name,
-            "output": str(step.content or ""),
-        }
-        for index, step in enumerate(result.step_results or [], start=1)
-    ]
+    node_results: dict[str, dict[str, Any]] = {}
+    active_edges: set[str] = set()
+    for level in graph["levels"]:
+        runnable = []
+        for node_id in level:
+            edges = incoming_edges[node_id]
+            if edges and not any(edge["id"] in active_edges for edge in edges):
+                node_results[node_id] = {"status": "skipped", "output": ""}
+                continue
+            upstream_outputs = [
+                f"【{nodes_by_id[edge['source']]['name']}】\n{node_results[edge['source']]['output']}"
+                for edge in edges
+                if edge["id"] in active_edges
+            ]
+            runnable.append((nodes_by_id[node_id], "\n\n".join(upstream_outputs)))
+
+        if not runnable:
+            continue
+        with ThreadPoolExecutor(max_workers=min(len(runnable), WORKFLOW_MAX_PARALLEL_NODES)) as executor:
+            futures = {
+                node["id"]: executor.submit(execute_node, node, previous_output)
+                for node, previous_output in runnable
+            }
+            for node_id in level:
+                if node_id not in futures:
+                    continue
+                output, branch = futures[node_id].result()
+                node_results[node_id] = {"status": "completed", "output": output, "branch": branch}
+                for edge in outgoing_edges[node_id]:
+                    if branch is None or edge["source_handle"] == branch:
+                        active_edges.add(edge["id"])
+
+    steps = []
+    for node_id in [node_id for level in graph["levels"] for node_id in level]:
+        result = node_results[node_id]
+        steps.append({
+            "index": len(steps) + 1,
+            "node_id": node_id,
+            "name": nodes_by_id[node_id]["name"],
+            "status": result["status"],
+            "output": result["output"],
+        })
+    terminal_outputs = []
+    for node in nodes:
+        node_id = node["id"]
+        if node_results[node_id]["status"] != "completed":
+            continue
+        if not any(edge["id"] in active_edges for edge in outgoing_edges[node_id]):
+            terminal_outputs.append(node_results[node_id]["output"])
     return {
         "workflow_id": row["id"],
         "agent_id": workflow_agent_id,
         "workflow_name": row["name"],
         "input": initial_input,
-        "output": str(result.content or ""),
+        "output": "\n\n".join(terminal_outputs),
         "steps": steps,
         "knowledge_sources": sorted(knowledge_sources),
     }
-
 
 @app.get("/")
 def home() -> FileResponse:
@@ -4535,7 +4715,8 @@ def published_workflows(
     scope = None if is_super_admin else get_user_resource_scope(user["id"])
     workflows = []
     for row in rows:
-        nodes = json.loads(row["nodes_json"])
+        graph = normalize_workflow_graph(json.loads(row["nodes_json"]))
+        nodes = graph["nodes"]
         required_folders = {
             folder_id
             for node in nodes if node["type"] == "knowledge"
@@ -4570,7 +4751,12 @@ def create_workflow(
     name = payload.get("name")
     description = payload.get("description", "")
     try:
-        nodes = normalize_workflow_nodes(payload.get("nodes"))
+        graph = normalize_workflow_graph({
+            "nodes": payload.get("nodes"),
+            "edges": payload.get("edges"),
+            "positions": payload.get("positions"),
+        })
+        nodes = graph["nodes"]
         validate_workflow_resources(nodes, agent_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4585,7 +4771,9 @@ def create_workflow(
             connection.execute(
                 "INSERT INTO workflows(id, agent_id, name, description, nodes_json, status, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
-                (workflow_id, agent_id, name.strip(), description.strip(), json.dumps(nodes, ensure_ascii=False), now, now),
+                (workflow_id, agent_id, name.strip(), description.strip(), json.dumps(
+                    {"nodes": nodes, "edges": graph["edges"]}, ensure_ascii=False
+                ), now, now),
             )
     except sqlite3.IntegrityError as exc:
         raise HTTPException(status_code=409, detail="当前智能体下已存在同名工作流。") from exc
@@ -4609,7 +4797,12 @@ def update_workflow(
     name = payload.get("name")
     description = payload.get("description", "")
     try:
-        nodes = normalize_workflow_nodes(payload.get("nodes"))
+        graph = normalize_workflow_graph({
+            "nodes": payload.get("nodes"),
+            "edges": payload.get("edges"),
+            "positions": payload.get("positions"),
+        })
+        nodes = graph["nodes"]
         validate_workflow_resources(nodes, agent_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -4625,7 +4818,9 @@ def update_workflow(
         try:
             connection.execute(
                 "UPDATE workflows SET name=?, description=?, nodes_json=?, status='draft', updated_at=?, published_at=NULL WHERE id=? AND agent_id=?",
-                (name.strip(), description.strip(), json.dumps(nodes, ensure_ascii=False), utc_timestamp(), normalized_id, agent_id),
+                (name.strip(), description.strip(), json.dumps(
+                    {"nodes": nodes, "edges": graph["edges"]}, ensure_ascii=False
+                ), utc_timestamp(), normalized_id, agent_id),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail="工作流名称已存在。") from exc
@@ -4654,7 +4849,7 @@ def publish_workflow(
         if workflow_row is None:
             raise HTTPException(status_code=404, detail="工作流不存在。")
         try:
-            nodes = normalize_workflow_nodes(json.loads(workflow_row["nodes_json"]))
+            nodes = normalize_workflow_graph(json.loads(workflow_row["nodes_json"]))["nodes"]
             validate_workflow_resources(nodes, normalized_agent_id)
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
