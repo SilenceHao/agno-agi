@@ -3443,10 +3443,20 @@ def normalize_workflow_graph(value: Any) -> dict[str, Any]:
                     ready.append(target)
     if visited != len(nodes):
         raise ValueError("工作流连线形成循环，请调整节点依赖。")
+    # Entry is canvas metadata, not an executable node or a permission-bearing resource.
+    roots = [node for node in nodes if not any(edge["target"] == node["id"] for edge in normalized_edges)]
+    default_entry_position = {
+        "x": max(0, min(node["position"]["x"] for node in roots) - 210),
+        "y": min(10000, min(node["position"]["y"] for node in roots) + 60),
+    }
+    entry_position = value.get("entry_position") if isinstance(value, dict) else None
+    if entry_position is not None and not isinstance(entry_position, dict):
+        raise ValueError("工作流起始节点坐标格式无效。")
     return {
         "nodes": nodes,
         "edges": normalized_edges,
         "levels": levels,
+        "entry_position": normalize_workflow_position(default_entry_position if entry_position is None else entry_position, 0),
     }
 
 
@@ -3503,6 +3513,7 @@ def public_workflow(row: sqlite3.Row) -> dict[str, Any]:
         "nodes": graph["nodes"],
         "edges": graph["edges"],
         "node_count": len(graph["nodes"]),
+        "entry_position": graph["entry_position"],
         "status": row["status"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -4755,6 +4766,7 @@ def create_workflow(
             "nodes": payload.get("nodes"),
             "edges": payload.get("edges"),
             "positions": payload.get("positions"),
+            "entry_position": payload.get("entry_position"),
         })
         nodes = graph["nodes"]
         validate_workflow_resources(nodes, agent_id)
@@ -4772,7 +4784,7 @@ def create_workflow(
                 "INSERT INTO workflows(id, agent_id, name, description, nodes_json, status, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)",
                 (workflow_id, agent_id, name.strip(), description.strip(), json.dumps(
-                    {"nodes": nodes, "edges": graph["edges"]}, ensure_ascii=False
+                    {"nodes": nodes, "edges": graph["edges"], "entry_position": graph["entry_position"]}, ensure_ascii=False
                 ), now, now),
             )
     except sqlite3.IntegrityError as exc:
@@ -4801,6 +4813,7 @@ def update_workflow(
             "nodes": payload.get("nodes"),
             "edges": payload.get("edges"),
             "positions": payload.get("positions"),
+            "entry_position": payload.get("entry_position"),
         })
         nodes = graph["nodes"]
         validate_workflow_resources(nodes, agent_id)
@@ -4819,7 +4832,7 @@ def update_workflow(
             connection.execute(
                 "UPDATE workflows SET name=?, description=?, nodes_json=?, status='draft', updated_at=?, published_at=NULL WHERE id=? AND agent_id=?",
                 (name.strip(), description.strip(), json.dumps(
-                    {"nodes": nodes, "edges": graph["edges"]}, ensure_ascii=False
+                    {"nodes": nodes, "edges": graph["edges"], "entry_position": graph["entry_position"]}, ensure_ascii=False
                 ), utc_timestamp(), normalized_id, agent_id),
             )
         except sqlite3.IntegrityError as exc:

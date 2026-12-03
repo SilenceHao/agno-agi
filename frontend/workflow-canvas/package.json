@@ -1,0 +1,19 @@
+{
+  "name": "agno-workflow-canvas",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "3.1.4",
+    "@xyflow/react": "12.12.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "4.5.7"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

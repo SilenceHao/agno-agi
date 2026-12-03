@@ -46,6 +46,7 @@ function showToast(message) {
 }
 
 function setRoute(route, title) {
+  if (window.closeWorkflowEditor?.(() => setRoute(route, title)) === false) return;
   window.closeAgentEditorPage?.();
   window.currentAdminRoute = route;
   document.body.classList.toggle("agent-picker-mode", route === "agent-picker");
@@ -413,4 +414,5 @@ document.querySelector("#admin-logout").addEventListener("click", async (event) 
 });
 
 restoreNavigationGroups();
-initializeAdmin();
+// Agent and workflow modules are deferred scripts loaded after this file.
+document.addEventListener("DOMContentLoaded", initializeAdmin, { once: true });

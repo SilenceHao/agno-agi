@@ -3,5 +3,7 @@ __pycache__/
 *.py[cod]
 .env
 .pytest_cache/
+.npm-cache/
+node_modules/
 data/
 data/.agent-config.key

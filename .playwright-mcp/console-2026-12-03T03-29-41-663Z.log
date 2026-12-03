@@ -1,0 +1,2 @@
+[    3749ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "username"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:8000/admin:1
+[  169932ms] [VERBOSE] [DOM] Input elements should have autocomplete attributes (suggested: "username"): (More info: https://goo.gl/9p2vKq) %o @ http://127.0.0.1:8000/admin/4008397a-3dd8-4ba3-a0ff-f7d792b1a233:1

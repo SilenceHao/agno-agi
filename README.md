@@ -55,6 +55,27 @@ notepad .env
 
 对话、消息和附件提取文本保存在项目的 `data/agent.db` SQLite 数据库中。刷新页面会自动恢复最近一条对话；左侧列表可以切换或删除记录。原始附件文件不会保存。需要清空所有本地记录时，先停止服务，再删除 `data/agent.db`。
 
+## 工作流画布开发
+
+工作流编辑器使用 React Flow，自定义节点与连线配合 Zustand 统一维护文档和撤销历史，横向自动排列复用 Dagre。进入管理工作台的「工作流管理」，点击新建或已有工作流即可打开独立全屏编辑区。支持节点搜索、点击/拖入添加、端口连接与重连、多选、右键菜单、复制粘贴、撤销重做、侧栏配置与调试结果查看。
+
+画布通过序列化适配层继续使用原有工作流 API、权限与 Agno 执行逻辑；节点仍为智能体、知识库、HTTP 工具、条件分支四种。配置组件和节点定义分别位于 `nodes/configs.jsx`、`nodes/definitions.js`；新增后端支持的类型时在注册表扩展。发布的静态资源在 `static/admin/workflow-canvas/`，日常启动仍使用 Python，浏览器无需连接 CDN。
+
+保存已发布工作流会沿用后端行为退回草稿，编辑器会提示确认；发布和调试会先保存当前配置，避免使用旧版本。调试运行会真实调用节点服务。当前接口在执行结束后一次性返回节点状态与输出，耗时为浏览器测量的总请求时间（可能包含保存），不包含独立节点耗时或实时事件。失败时显示接口返回错误，不推测哪个节点失败。
+
+本阶段保持现有 `{{input}}` / `{{previous}}` 文本变量以及 DAG 分支语义。字段级类型变量、Monaco、ELK 复杂布局、实时执行事件、循环和子工作流尚未实现，需后续分别扩展编辑器与执行协议。
+
+修改 `frontend/workflow-canvas/` 的源码或依赖后，在项目根目录执行（需要 Node.js 18 或更高版本）：
+
+```powershell
+npm.cmd --prefix frontend/workflow-canvas ci
+npm.cmd --prefix frontend/workflow-canvas test
+python frontend/workflow-canvas/tests/backend_contract.py
+npm.cmd --prefix frontend/workflow-canvas run build
+```
+
+提交前同步更新构建产物和管理页的静态资源版本。Linux 下将 `npm.cmd` 换为 `npm`。
+
 ## 隐私与配置
 
 服务运行在本机，但发送给模型的对话文本、附件提取文本和本轮图片会传至对应智能体配置的模型服务；本机 SQLite 会保存对话文本、附件名称和附件提取文本，不保存图片原始字节。不要上传不适合发送给第三方模型服务的内容。API Key 加密保存在 `data/agent.db`，加密密钥默认位于 `data/.agent-config.key`，这两个路径均不会提交到 Git。也可以通过 `.env` 中的 `AGENT_CONFIG_ENCRYPTION_KEY` 指定加密密钥。

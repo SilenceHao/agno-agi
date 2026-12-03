@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -8,7 +8,8 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=agent-mark-v1">
   <link rel="stylesheet" href="/static/knowledge.css?v=admin-workbench-v5">
   <link rel="stylesheet" href="/static/tools.css?v=admin-workbench-v2">
-  <link rel="stylesheet" href="/static/admin/admin.css?v=workflow-node-dialog-1">
+  <link rel="stylesheet" href="/static/admin/workflow-canvas/flow.css?v=workflow-ide-fullscreen-7">
+  <link rel="stylesheet" href="/static/admin/admin.css?v=workflow-ide-1">
 
 </head>
 <body class="agent-picker-mode">
@@ -162,35 +163,7 @@
               </div>
               <div id="workflow-list" class="workflow-list" aria-label="工作流列表"></div>
             </section>
-            <section class="workflow-editor-panel" id="workflow-editor-panel" hidden>
-              <div class="workflow-editor-topbar">
-                <button class="workflow-back" id="workflow-back" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5m7 7-7-7 7-7"/></svg><span>返回工作流列表</span></button>
-                <span class="workflow-editor-status status-chip neutral" id="workflow-editor-status">草稿</span>
-              </div>
-              <div class="workflow-editor-heading"><div><span class="workflow-editor-eyebrow">工作流管理 / 编辑</span><h1 id="workflow-editor-title">新建工作流</h1><p>拖动节点调整位置，连接节点决定执行依赖。无上游连线的节点接收用户输入。</p></div></div>
-              <form id="workflow-form">
-                <input type="hidden" name="id" />
-                <section class="workflow-editor-section">
-                  <div class="workflow-section-heading"><div><h2>基本信息</h2><p>为工作流设置名称和用途说明。</p></div></div>
-                  <div class="workflow-form-grid"><label>工作流名称<input name="name" maxlength="100" required placeholder="例如：订单查询与摘要" /></label><label>说明<input name="description" maxlength="500" placeholder="说明这个工作流解决什么问题" /></label></div>
-                </section>
-                <section class="workflow-editor-section workflow-flow-section" id="workflow-flow-section">
-                  <div class="workflow-nodes-heading"><div><h2>流程画布</h2><span id="workflow-node-count">0 个节点</span></div><div class="workflow-node-actions"><button class="btn" type="button" data-add-node="agent">＋ 智能体</button><button class="btn" type="button" data-add-node="knowledge">＋ 知识库</button><button class="btn" type="button" data-add-node="http">＋ HTTP 工具</button><button class="btn" type="button" data-add-node="condition">＋ 条件分支</button><button class="btn" type="button" id="workflow-auto-layout">自动排列</button><button class="btn" type="button" id="workflow-zoom-out" aria-label="缩小画布">−</button><button class="btn" type="button" id="workflow-zoom-reset">100%</button><button class="btn" type="button" id="workflow-zoom-in" aria-label="放大画布">＋</button><button class="btn" type="button" id="workflow-delete-edge" disabled>删除连线</button><button class="btn" type="button" id="workflow-fullscreen" aria-pressed="false">全屏编辑</button></div></div>
-                  <div class="workflow-canvas-viewport" id="workflow-canvas-viewport" aria-label="工作流节点画布">
-                    <div class="workflow-canvas" id="workflow-canvas">
-                      <svg class="workflow-edges" id="workflow-edges" aria-label="工作流连线"></svg>
-                      <div class="workflow-start-node" style="left:24px;top:100px">用户输入</div>
-                      <div class="workflow-canvas-nodes" id="workflow-canvas-nodes"></div>
-                    </div>
-                  </div>
-                </section>
-                <section class="workflow-editor-section workflow-run-box"><div><div><h2>预览运行</h2><p>相同依赖层级会并行执行。预览会真实调用节点中的 HTTP 接口，写请求可能修改外部数据。</p></div></div><div class="workflow-run-controls"><input id="workflow-run-input" type="text" maxlength="12000" placeholder="输入一条测试内容" /><button class="btn" id="workflow-run" type="button">运行预览</button></div><pre id="workflow-run-result" hidden></pre></section>
-                <div class="workflow-editor-footer"><button class="btn workflow-delete" id="workflow-delete" type="button">删除</button><div><button class="btn" id="workflow-disable" type="button">停用</button><button class="btn btn-primary" id="workflow-save" type="submit">保存草稿</button><button class="btn btn-primary" id="workflow-publish" type="button">发布</button></div></div>
-              </form>
-              <dialog class="workflow-node-dialog" id="workflow-node-dialog" aria-labelledby="workflow-node-dialog-title">
-                <section class="workflow-node-inspector" id="workflow-node-inspector" aria-label="节点配置"></section>
-              </dialog>
-            </section>
+            <section id="workflow-editor-panel" hidden></section>
           </section>
           <section class="agents-layout" id="agents-layout" hidden aria-label="智能体管理">
             <div class="agent-admin-toolbar" id="agent-list-toolbar"><div><strong>智能体</strong><span>选择一个智能体进入独立工作区。</span></div><div class="agent-list-actions"><button class="btn btn-primary" id="agent-create" type="button">＋ 新增智能体</button></div></div>
@@ -409,12 +382,11 @@
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <dialog class="permission-dialog workflow-delete-dialog" id="workflow-delete-dialog" aria-labelledby="workflow-delete-title"><form method="dialog"><div class="permission-panel-heading"><div><h2 id="workflow-delete-title">删除工作流</h2><p id="workflow-delete-message">删除后无法恢复。</p></div></div><div class="permission-dialog-actions"><button class="btn" value="cancel">取消</button><button class="btn workflow-delete-confirm" value="confirm">删除工作流</button></div></form></dialog>
-  <script src="/static/admin/admin.js?v=admin-login-1" defer></script>
+  <script src="/static/admin/admin.js?v=workflow-ide-1" defer></script>
   <script src="/static/knowledge.js?v=excel-import-v2" defer></script>
   <script src="/static/tools.js?v=admin-workbench-v1" defer></script>
   <script src="/static/admin/permissions.js?v=admin-login-1" defer></script>
-  <script src="/static/admin/workflows.js?v=workflow-node-dialog-1" defer></script>
+  <script src="/static/admin/workflows.js?v=workflow-ide-fullscreen-7" defer></script>
   <script src="/static/admin/agents.js?v=admin-login-1" defer></script>
   <script src="/static/admin/retrieval.js?v=admin-login-1" defer></script>
   <script src="/static/admin/monitoring.js?v=admin-login-1" defer></script>
