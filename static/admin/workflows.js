@@ -49,7 +49,7 @@
     if (!resources) { toast("资源选项尚未加载，请重新进入工作流管理后重试"); return; }
     const version = ++openVersion, agentId = workspaceId;
     try {
-      moduleRequest ||= import("/static/admin/workflow-canvas/flow.js?v=workflow-ide-fullscreen-7").catch((error) => { moduleRequest = null; throw error; });
+      moduleRequest ||= import("/static/admin/workflow-canvas/flow.js?v=workflow-variables-1").catch((error) => { moduleRequest = null; throw error; });
       const module = await moduleRequest;
       if (version !== openVersion || agentId !== window.getSelectedAgentId?.() || window.currentAdminRoute !== "workflows") return;
       controller?.dispose(); editorPanel.hidden = false; listPage.hidden = true; document.body.classList.add("workflow-editing");

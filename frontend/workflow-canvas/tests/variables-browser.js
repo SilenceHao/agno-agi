@@ -1,0 +1,77 @@
+// Run with Playwright browser_run_code against `python -m tests.workflow_fixture`.
+// Real workflow APIs and loopback HTTP requests; the fixture isolates database/model dependencies.
+async (page) => {
+  const base = "http://127.0.0.1:18779";
+  const idsResponse = await page.request.get(`${base}/fixture/ids`);
+  if (!idsResponse.ok()) throw new Error("Start the isolated workflow fixture first");
+  const ids = await idsResponse.json();
+  const errors = [];
+  const onError = (error) => errors.push(error.message);
+  page.on("pageerror", onError);
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto(`${base}/admin/${ids.agent}`);
+  await page.locator("#admin-agent-context-name").getByText("权限验收工作区").waitFor();
+  await page.locator('.nav-item[data-view="workflows"]').click();
+  await page.locator("#workflow-create").click();
+  const name = `变量验收 ${Date.now()}`;
+  await page.getByLabel("工作流名称", { exact: true }).fill(name);
+  await page.locator(".ide-library-node").filter({ hasText: "HTTP 工具" }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("查询订单");
+  await page.getByLabel("HTTP 工具", { exact: true }).selectOption(ids.tool0);
+  await page.getByRole("button", { name: "配置 count", exact: true }).click();
+  await page.getByRole("spinbutton", { name: "参数 count", exact: true }).fill("1");
+  await page.locator(".ide-output-fields summary").click();
+  await page.getByRole("textbox", { name: "响应正文 JSON 样例" }).fill(JSON.stringify({ amount: 125.5, count: 5, paid: true, order: { id: "O-100" } }));
+  await page.getByRole("button", { name: "识别字段", exact: true }).click();
+  await page.getByRole("button", { name: "确认替换输出字段", exact: true }).click();
+  await page.locator(".ide-library-node").filter({ hasText: "HTTP 工具" }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("处理订单");
+  await page.getByLabel("HTTP 工具", { exact: true }).selectOption(ids.tool2);
+  for (const parameter of ["amount", "count", "paid", "orderId"]) {
+    await page.getByRole("button", { name: `配置 ${parameter}`, exact: true }).click();
+    const row = page.locator(".ide-http-parameter").filter({ has: page.locator(".ide-bound-heading>span").filter({ hasText: parameter }) });
+    await row.getByRole("button", { name: "变量", exact: true }).click();
+    const path = parameter === "orderId" ? "/body/order/id" : `/body/${parameter}`;
+    await row.getByRole("searchbox", { name: "搜索变量" }).fill(`查询订单 ${path}`);
+    await row.locator(".ide-variable-options button").filter({ has: page.locator("code").filter({ hasText: new RegExp(`^${path}$`) }) }).click();
+  }
+  const amount = page.locator(".ide-http-parameter").filter({ has: page.locator(".ide-bound-heading>span").filter({ hasText: "amount" }) });
+  await amount.getByRole("button", { name: "变量", exact: true }).click();
+  assert(await amount.locator(".ide-variable-options button").filter({ has: page.locator("code").filter({ hasText: "/body/paid" }) }).isDisabled(), "Boolean offered for number parameter");
+  await amount.getByRole("button", { name: "关闭变量选择" }).click();
+  await page.locator(".ide-library-node").filter({ hasText: "使用当前智能体" }).click();
+  await page.getByLabel("节点名称", { exact: true }).fill("生成摘要");
+  await page.getByRole("textbox", { name: "提示词", exact: true }).fill("请总结订单：");
+  await page.getByRole("button", { name: "插入字段变量" }).click();
+  await page.getByRole("searchbox", { name: "搜索变量" }).fill("处理订单 /body");
+  await page.locator(".ide-variable-options button").first().click();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector(".ide-workflow-title").textContent.includes("已保存"));
+  await page.getByRole("button", { name: "调试", exact: true }).click();
+  await page.getByRole("textbox", { name: "测试输入" }).fill("查询订单");
+  await page.getByRole("button", { name: "运行", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector(".ide-notice")?.textContent.includes("调试运行完成"));
+  const calls = await (await page.request.get(`${base}/fixture/calls`)).json();
+  assert(JSON.stringify(calls.at(-1)) === JSON.stringify({ amount: 125.5, count: 5, paid: true, orderId: "O-100" }), "Downstream typed arguments incorrect");
+  await page.locator(".ide-debug-results details").nth(1).locator("summary").click();
+  assert((await page.locator(".ide-debug-results").innerText()).includes("实际输入"), "Resolved input is missing");
+  const saved = (await (await page.request.get(`${base}/api/admin/workflows?agent_id=${ids.agent}`)).json()).find((item) => item.name === name);
+  assert(saved.nodes[0].config.output_fields.length === 5, "Inferred output schema was not saved");
+  assert(!JSON.stringify(saved.nodes[0].config.output_fields).includes("O-100"), "Sample value persisted");
+  await page.getByRole("button", { name: "返回工作流列表", exact: true }).click();
+  await page.locator(".workflow-card").filter({ hasText: name }).click();
+  await page.locator(".react-flow__node").filter({ hasText: "处理订单" }).click();
+  assert((await page.locator(".ide-inspector").innerText()).includes("查询订单 / amount"), "Binding lost after reload");
+  const field = page.locator(".ide-http-parameter").filter({ has: page.locator(".ide-bound-heading>span").filter({ hasText: "amount" }) });
+  await field.getByRole("button", { name: "固定值", exact: true }).click();
+  await page.getByRole("spinbutton", { name: "参数 amount", exact: true }).fill("7.5");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector(".ide-workflow-title").textContent.includes("已保存"));
+  const changed = (await (await page.request.get(`${base}/api/admin/workflows?agent_id=${ids.agent}`)).json()).find((item) => item.id === saved.id);
+  assert(changed.nodes[1].config.parameters.amount === 7.5 && !changed.nodes[1].config.bindings["/parameters/amount"], "Fixed mode failed to remove binding");
+  await page.getByRole("button", { name: "返回工作流列表", exact: true }).click();
+  page.removeListener("pageerror", onError);
+  assert(!errors.length, errors.join("; "));
+  return { passed: ["output inference", "typed selection", "search", "mismatch disabled", "real save/run", "HTTP types", "resolved debug inputs", "reload", "fixed/variable switch"], errors };
+}

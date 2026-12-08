@@ -48,6 +48,15 @@ from PIL import UnidentifiedImageError
 from pypdf import PdfReader
 from cryptography.fernet import Fernet, InvalidToken
 from starlette.concurrency import run_in_threadpool
+from rbac_admin import create_rbac_router, user_resource_scope
+from chat_attachments import attachment_path, public_chat_attachments, remove_attachment_files, store_chat_attachments
+from workflow_variables import (
+    debug_input_preview,
+    normalize_variable_config,
+    resolve_node_config,
+    validate_parameter_bindings,
+    validate_variable_graph,
+)
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -123,6 +132,7 @@ ALLOWED_IMAGE_MIME_TYPES = {
     ".webp": "image/webp",
 }
 DATABASE_PATH = BASE_DIR / "data" / "agent.db"
+CHAT_ATTACHMENTS_DIR = BASE_DIR / "data" / "chat-attachments"
 DEFAULT_KNOWLEDGE_FOLDER_NAME = "未分类"
 KNOWLEDGE_FOLDER_NAME_MAX_LENGTH = 80
 AGENT_NAME_MAX_LENGTH = 80
@@ -506,27 +516,19 @@ def ensure_conversation_exists(
     conversation_id: str,
     user_id: str,
     agent_id: str,
-    is_super_admin: bool = False,
 ) -> None:
-    """确认指定对话存在。
+    """确认对话属于当前用户和智能体，聊天端不豁免管理员。
 
     @param conversation_id 对话 UUID
     @param user_id 当前用户 UUID
     @param agent_id 当前请求使用的智能体 UUID
-    @param is_super_admin 当前用户是否拥有跨账号会话管理权限
     @throws HTTPException 对话不存在时返回 404
     """
     with database_connection() as connection:
-        if is_super_admin:
-            conversation = connection.execute(
-                "SELECT 1 FROM conversations WHERE id = ? AND agent_id = ?",
-                (conversation_id, agent_id),
-            ).fetchone()
-        else:
-            conversation = connection.execute(
-                "SELECT 1 FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
-                (conversation_id, user_id, agent_id),
-            ).fetchone()
+        conversation = connection.execute(
+            "SELECT 1 FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
+            (conversation_id, user_id, agent_id),
+        ).fetchone()
     if conversation is None:
         raise HTTPException(status_code=404, detail="对话不存在，可能已被删除。")
 
@@ -558,7 +560,7 @@ def load_messages(conversation_id: str, limit: int | None = None) -> list[dict[s
             "id": row["id"],
             "role": row["role"],
             "content": normalize_repeated_assistant_content(row["content"]) if row["role"] == "assistant" else row["content"],
-            "attachments": json.loads(row["attachments_json"]),
+            "attachments": public_chat_attachments(conversation_id, row["id"], json.loads(row["attachments_json"])),
             "attachment_text": row["attachment_text"],
             "knowledge_sources": (
                 json.loads(row["knowledge_sources_json"])
@@ -589,24 +591,25 @@ def save_message(
     conversation_id: str,
     role: str,
     content: str,
-    attachments: list[str] | None = None,
+    attachments: list[str | dict[str, Any]] | None = None,
     attachment_text: str = "",
     knowledge_sources: list[str] | None = None,
-) -> None:
+) -> int:
     """持久化消息，并用首条用户消息更新对话标题。
 
     @param conversation_id 消息所属对话 UUID
     @param role 消息角色，只允许 user 或 assistant
     @param content 消息文本
-    @param attachments 用户上传的附件名称
+    @param attachments 附件元数据；兼容旧版仅有文件名的记录
     @param attachment_text 附件提取后的文本
     @param knowledge_sources 本条助手回答使用的知识库文档 ID；None 表示来源尚未记录
+    @return 已保存的消息 ID
     """
     if role == "assistant":
         content = normalize_repeated_assistant_content(content)
     timestamp = utc_timestamp()
     with database_connection() as connection:
-        connection.execute(
+        cursor = connection.execute(
             "INSERT INTO messages(conversation_id, role, content, attachments_json, attachment_text, "
             "knowledge_sources_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
@@ -625,6 +628,14 @@ def save_message(
             "THEN ? ELSE title END, updated_at = ? WHERE id = ?",
             (role, title, timestamp, conversation_id),
         )
+    return cursor.lastrowid
+
+
+def save_chat_message(conversation_id: str, message: dict[str, Any], uploads: list[tuple[str, bytes]]) -> tuple[int, list]:
+    """Store the uploads and their owning user message as a single operation."""
+    with store_chat_attachments(CHAT_ATTACHMENTS_DIR, conversation_id, uploads) as attachments:
+        message_id = save_message(conversation_id, "user", message["content"], attachments, message["attachment_text"])
+    return message_id, public_chat_attachments(conversation_id, message_id, attachments)
 
 
 def record_agent_call(
@@ -905,18 +916,7 @@ def get_user_resource_scope(user_id: str) -> dict[str, set[str]]:
     @return 各资源类型获准访问的资源 ID 集合
     """
     with database_connection() as connection:
-        grants = connection.execute(
-            "SELECT DISTINCT g.resource_type, g.resource_id "
-            "FROM user_access_roles ur JOIN role_resource_grants g ON g.role_id = ur.role_id "
-            "JOIN users u ON u.id = ur.user_id "
-            "JOIN access_roles r ON r.id = ur.role_id AND r.agent_id = u.agent_id "
-            "WHERE ur.user_id = ?",
-            (user_id,),
-        ).fetchall()
-    scope = {"knowledge_folder": set(), "http_tool": set()}
-    for grant in grants:
-        scope[grant["resource_type"]].add(grant["resource_id"])
-    return scope
+        return user_resource_scope(connection, user_id)
 
 
 def get_agent_resource_scope(agent_id: str) -> dict[str, set[str]]:
@@ -1002,6 +1002,9 @@ def require_super_admin(user: dict[str, Any] = Depends(require_current_user)) ->
     if user["role"] != SUPER_ADMIN_ROLE:
         raise HTTPException(status_code=403, detail="只有超级管理员可以使用设置功能。")
     return user
+
+
+app.include_router(create_rbac_router(database_connection, require_super_admin, utc_timestamp))
 
 
 def extract_attachment_text(filename: str, content: bytes) -> str:
@@ -1948,18 +1951,6 @@ def normalize_knowledge_image_markdown(
         r"(?P<suffix>\s+[^)]*)?(?P<closing>\))"
     )
     return image_pattern.sub(replace_image_target, content)
-
-
-def answer_confirms_relevant_image(answer: str) -> bool:
-    """识别模型是否确认找到了用户询问的图片，避免否定回答后仍附图。
-
-    @param answer 模型生成的最终回答
-    @return 回答明确否认图片存在时为 False，否则按肯定或说明语气返回 True
-    """
-    normalized = answer.strip().lower()
-    if any(term in normalized for term in ("没有", "未找到", "不存在", "无法确认", "无法提供", "not found", "no matching")):
-        return False
-    return any(term in normalized for term in ("有", "找到", "存在", "包含", "可以提供", "here is", "found"))
 
 
 def embedded_knowledge_image_links(
@@ -3292,16 +3283,18 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
             raise ValueError(f"第 {index} 个节点名称长度无效。")
         if not isinstance(config, dict):
             raise ValueError(f"第 {index} 个节点配置格式无效。")
+        if "bindings" in config and not isinstance(config["bindings"], dict):
+            raise ValueError(f"第 {index} 个节点变量绑定格式无效。")
         clean_config: dict[str, Any] = {}
         if node_type == "agent":
             prompt = config.get("prompt", "{{input}}")
-            if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > WORKFLOW_MAX_INPUT_CHARS:
+            if not isinstance(prompt, str) or (not prompt.strip() and "/prompt" not in config.get("bindings", {})) or len(prompt) > WORKFLOW_MAX_INPUT_CHARS:
                 raise ValueError(f"第 {index} 个智能体节点提示词无效。")
             clean_config = {"prompt": prompt.strip(), "deep_thinking": bool(config.get("deep_thinking", False))}
         elif node_type == "knowledge":
             query = config.get("query", "{{input}}")
             folder_ids = config.get("folder_ids", [])
-            if not isinstance(query, str) or not query.strip() or len(query) > WORKFLOW_MAX_INPUT_CHARS:
+            if not isinstance(query, str) or (not query.strip() and "/query" not in config.get("bindings", {})) or len(query) > WORKFLOW_MAX_INPUT_CHARS:
                 raise ValueError(f"第 {index} 个知识库节点查询语句无效。")
             if not isinstance(folder_ids, list):
                 raise ValueError(f"第 {index} 个知识库节点目录配置无效。")
@@ -3332,13 +3325,14 @@ def normalize_workflow_nodes(nodes: Any) -> list[dict[str, Any]]:
                 raise ValueError(f"第 {index} 个条件节点运算符无效。")
             if not isinstance(value, str) or len(value) > WORKFLOW_MAX_INPUT_CHARS:
                 raise ValueError(f"第 {index} 个条件节点比较内容无效。")
-            if not value.strip():
+            if not value.strip() and "/value" not in config.get("bindings", {}):
                 raise ValueError(f"第 {index} 个条件节点比较内容不能为空。")
             clean_config = {"operator": operator, "value": value}
         try:
             node_id = str(uuid.UUID(str(raw_node.get("id") or uuid.uuid4())))
         except ValueError as exc:
             raise ValueError(f"第 {index} 个节点 ID 无效。") from exc
+        normalize_variable_config(node_type, config, clean_config)
         normalized_name = name.strip()
         if normalized_name.casefold() in seen_node_names or node_id in seen_node_ids:
             raise ValueError("工作流节点名称和 ID 必须唯一。")
@@ -3443,6 +3437,7 @@ def normalize_workflow_graph(value: Any) -> dict[str, Any]:
                     ready.append(target)
     if visited != len(nodes):
         raise ValueError("工作流连线形成循环，请调整节点依赖。")
+    validate_variable_graph(nodes, normalized_edges)
     # Entry is canvas metadata, not an executable node or a permission-bearing resource.
     roots = [node for node in nodes if not any(edge["target"] == node["id"] for edge in normalized_edges)]
     default_entry_position = {
@@ -3500,6 +3495,17 @@ def validate_workflow_resources(nodes: list[dict[str, Any]], agent_id: str) -> N
             ).fetchone()[0]
             if count != len(resource_ids):
                 raise ValueError(f"工作流引用了不存在的{resource_type}，请重新选择后保存。")
+        if tool_ids:
+            tool_parameters = {
+                row["id"]: json.loads(row["parameters_json"])
+                for row in connection.execute(
+                    f"SELECT id, parameters_json FROM http_tools WHERE agent_id=? AND id IN ({','.join('?' for _ in tool_ids)})",
+                    (agent_id, *sorted(tool_ids)),
+                )
+            }
+            for node in nodes:
+                if node["type"] == "http":
+                    validate_parameter_bindings(node, tool_parameters[node["config"]["tool_id"]])
 
 
 def public_workflow(row: sqlite3.Row) -> dict[str, Any]:
@@ -3562,15 +3568,20 @@ def run_workflow_execution(
     is_super_admin = user["role"] == SUPER_ADMIN_ROLE
     knowledge_sources: set[str] = set()
 
-    def execute_node(node: dict[str, Any], previous_output: str) -> tuple[str, str | None]:
+    def execute_node(
+        node: dict[str, Any], previous_output: str, completed: dict[str, Any]
+    ) -> tuple[str, str | None, dict[str, Any], dict[str, Any]]:
         current_scope = (
             {"knowledge_folder": set(), "http_tool": set()}
             if is_super_admin
             else get_user_resource_scope(user["id"])
         )
-        config = node["config"]
+        config = resolve_node_config(node, initial_input, previous_output, completed, nodes_by_id)
+        variables = {}
+        resolved_input = {}
         if node["type"] == "agent":
-            prompt = workflow_template(config["prompt"], initial_input, previous_output)
+            prompt = config["prompt"]
+            resolved_input = {"prompt": prompt}
             agent = build_agent(
                 workflow_agent_id,
                 deep_thinking=config["deep_thinking"],
@@ -3591,7 +3602,8 @@ def run_workflow_execution(
             )
             if requested_folders and not is_super_admin and requested_folders - current_scope["knowledge_folder"]:
                 raise HTTPException(status_code=403, detail=f"工作流节点“{node['name']}”包含未授权知识库目录。")
-            query = workflow_template(config["query"], initial_input, previous_output)
+            query = config["query"]
+            resolved_input = {"query": query}
             documents = search_knowledge_with_log(
                 query,
                 workflow_agent_id,
@@ -3600,6 +3612,7 @@ def run_workflow_execution(
                 user,
                 conversation_id,
             )
+            variables["documents"] = documents
             knowledge_sources.update(
                 document["source_id"] for document in documents if document.get("source_id")
             )
@@ -3620,10 +3633,8 @@ def run_workflow_execution(
                 "parameters": json.loads(tool_row["parameters_json"]),
                 "headers": json.loads(tool_row["headers_json"]),
             })
-            parameters = {
-                key: workflow_template(value, initial_input, previous_output) if isinstance(value, str) else value
-                for key, value in config["parameters"].items()
-            }
+            parameters = config["parameters"]
+            resolved_input = {"parameters": parameters}
             tool_started_at = time.perf_counter()
             try:
                 tool_result = execute_http_tool(tool_config, parameters)
@@ -3638,6 +3649,7 @@ def run_workflow_execution(
                     agent_id=workflow_agent_id,
                 )
                 output = json.dumps(tool_result, ensure_ascii=False)
+                variables.update(tool_result)
             except Exception as exc:
                 record_agent_call(
                     user,
@@ -3653,8 +3665,9 @@ def run_workflow_execution(
                 raise
             branch = None
         else:
-            compare_value = previous_output or initial_input
+            compare_value = config.get("subject", previous_output or initial_input)
             expected = config["value"]
+            resolved_input = {"subject": compare_value, "value": expected}
             operator = config["operator"]
             matched = {
                 "contains": expected in compare_value,
@@ -3664,10 +3677,12 @@ def run_workflow_execution(
             }[operator]
             output = "条件成立" if matched else "条件不成立"
             branch = "true" if matched else "false"
+            variables["matched"] = matched
 
+        variables["output"] = output
         if len(output) > WORKFLOW_MAX_OUTPUT_CHARS:
             output = output[:WORKFLOW_MAX_OUTPUT_CHARS] + "\n[工作流输出已截断]"
-        return output, branch
+        return output, branch, variables, resolved_input
 
     node_results: dict[str, dict[str, Any]] = {}
     active_edges: set[str] = set()
@@ -3687,16 +3702,22 @@ def run_workflow_execution(
 
         if not runnable:
             continue
+        # Parallel siblings see only finished dependency levels, never each other's in-flight values.
+        completed = dict(node_results)
         with ThreadPoolExecutor(max_workers=min(len(runnable), WORKFLOW_MAX_PARALLEL_NODES)) as executor:
             futures = {
-                node["id"]: executor.submit(execute_node, node, previous_output)
+                node["id"]: executor.submit(execute_node, node, previous_output, completed)
                 for node, previous_output in runnable
             }
             for node_id in level:
                 if node_id not in futures:
                     continue
-                output, branch = futures[node_id].result()
-                node_results[node_id] = {"status": "completed", "output": output, "branch": branch}
+                try:
+                    output, branch, variables, resolved_input = futures[node_id].result()
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=f"节点“{nodes_by_id[node_id]['name']}”参数解析或校验失败：{exc}") from exc
+                node_results[node_id] = {"status": "completed", "output": output, "branch": branch,
+                                         "variables": variables, "resolved_input": resolved_input}
                 for edge in outgoing_edges[node_id]:
                     if branch is None or edge["source_handle"] == branch:
                         active_edges.add(edge["id"])
@@ -3710,6 +3731,7 @@ def run_workflow_execution(
             "name": nodes_by_id[node_id]["name"],
             "status": result["status"],
             "output": result["output"],
+            **({"resolved_input": debug_input_preview(result.get("resolved_input", {}), WORKFLOW_MAX_OUTPUT_CHARS)} if allow_unpublished else {}),
         })
     terminal_outputs = []
     for node in nodes:
@@ -4161,6 +4183,8 @@ def delete_agent(agent_id: str, _: dict[str, Any] = Depends(require_super_admin)
                 f"DELETE FROM role_resource_grants WHERE resource_type='http_tool' AND resource_id IN ({placeholders})",
                 tool_ids,
             )
+        for row in connection.execute("SELECT id FROM conversations WHERE agent_id = ?", (normalized_id,)):
+            remove_attachment_files(CHAT_ATTACHMENTS_DIR, row["id"])
         connection.execute("DELETE FROM agents WHERE id = ?", (normalized_id,))
     return {"deleted": True}
 
@@ -4440,6 +4464,7 @@ def set_user_access_roles(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="角色 ID 格式无效。") from exc
     with database_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         user = connection.execute(
             "SELECT id, role FROM users WHERE id = ? AND agent_id = ?", (normalized_user_id, normalize_agent_id(agent_id))
         ).fetchone()
@@ -4455,10 +4480,14 @@ def set_user_access_roles(
             ).fetchall()
             if len(existing_roles) != len(normalized_role_ids):
                 raise HTTPException(status_code=404, detail="部分角色不存在，请刷新后重试。")
-        connection.execute("DELETE FROM user_access_roles WHERE user_id = ?", (normalized_user_id,))
+        old_role_ids = {row["role_id"] for row in connection.execute(
+            "SELECT role_id FROM user_access_roles WHERE user_id=?", (normalized_user_id,)
+        )}
+        connection.executemany("DELETE FROM user_access_roles WHERE user_id=? AND role_id=?",
+            [(normalized_user_id, role_id) for role_id in old_role_ids - set(normalized_role_ids)])
         connection.executemany(
             "INSERT INTO user_access_roles(user_id, role_id, created_at) VALUES (?, ?, ?)",
-            [(normalized_user_id, role_id, utc_timestamp()) for role_id in normalized_role_ids],
+            [(normalized_user_id, role_id, utc_timestamp()) for role_id in set(normalized_role_ids) - old_role_ids],
         )
         assigned = connection.execute(
             "SELECT r.id, r.name FROM user_access_roles ur "
@@ -4520,12 +4549,13 @@ def admin_permission_resources(
             (normalize_agent_id(agent_id),),
         ).fetchall()
         tools = connection.execute(
-            "SELECT id, name, description, enabled FROM http_tools WHERE agent_id = ? ORDER BY lower(name)",
+            "SELECT id, name, description, enabled, method, parameters_json FROM http_tools WHERE agent_id = ? ORDER BY lower(name)",
             (normalize_agent_id(agent_id),),
         ).fetchall()
     return {
         "knowledge_folders": [dict(row) for row in folders],
-        "http_tools": [dict(row) for row in tools],
+        "http_tools": [{**{key: row[key] for key in ("id", "name", "description", "enabled", "method")},
+                        "parameters": json.loads(row["parameters_json"])} for row in tools],
     }
 
 
@@ -4964,7 +4994,6 @@ async def execute_workflow(
             conversation_id,
             user["id"],
             workflow_agent_id,
-            is_super_admin=user["role"] == SUPER_ADMIN_ROLE,
         )
     elif persist_conversation:
         conversation_id = create_conversation(user["id"], workflow_agent_id)
@@ -5895,16 +5924,16 @@ def conversations(
     """按最近更新时间返回本地保存的对话列表。
 
     @param agent_id 当前智能体 UUID
-    @return 当前智能体最近 50 条对话及其标题、预览和更新时间
+    @return 当前用户在当前智能体下最近 50 条对话及其标题、预览和更新时间
     """
     normalized_agent_id = authorized_agent_id(user, agent_id)
     with database_connection() as connection:
         rows = connection.execute(
             "SELECT c.id, c.title, c.updated_at, "
             "(SELECT m.content FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) AS preview "
-            "FROM conversations c WHERE c.agent_id = ? AND (? = 1 OR c.user_id = ?) "
+            "FROM conversations c WHERE c.agent_id = ? AND c.user_id = ? "
             "ORDER BY c.updated_at DESC LIMIT 50",
-            (normalized_agent_id, 1 if user["role"] == SUPER_ADMIN_ROLE else 0, user["id"]),
+            (normalized_agent_id, user["id"]),
         ).fetchall()
     return [
         {
@@ -5934,19 +5963,14 @@ def conversation_detail(
         conversation_id,
         user["id"],
         authorized_agent_id(user, agent_id),
-        is_super_admin=user["role"] == SUPER_ADMIN_ROLE,
     )
     with database_connection() as connection:
-        if user["role"] == SUPER_ADMIN_ROLE:
-            row = connection.execute(
-                "SELECT title, agent_id FROM conversations WHERE id = ? AND agent_id = ?",
-                (conversation_id, normalize_agent_id(agent_id)),
-            ).fetchone()
-        else:
-            row = connection.execute(
-                "SELECT title, agent_id FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
-                (conversation_id, user["id"], normalize_agent_id(agent_id)),
-            ).fetchone()
+        row = connection.execute(
+            "SELECT title, agent_id FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
+            (conversation_id, user["id"], normalize_agent_id(agent_id)),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="对话不存在，可能已被删除。")
     messages = load_messages(conversation_id)
     visible_messages = []
     for message in messages:
@@ -5985,18 +6009,60 @@ def delete_conversation(
     @return 删除成功状态
     @throws HTTPException 对话不存在时返回 404
     """
-    is_super_admin = user["role"] == SUPER_ADMIN_ROLE
     normalized_agent_id = authorized_agent_id(user, agent_id)
-    ensure_conversation_exists(conversation_id, user["id"], normalized_agent_id, is_super_admin=is_super_admin)
+    ensure_conversation_exists(conversation_id, user["id"], normalized_agent_id)
     with database_connection() as connection:
-        if is_super_admin:
-            connection.execute("DELETE FROM conversations WHERE id = ? AND agent_id = ?", (conversation_id, normalized_agent_id))
-        else:
-            connection.execute(
-                "DELETE FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
-                (conversation_id, user["id"], normalized_agent_id),
-            )
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            remove_attachment_files(CHAT_ATTACHMENTS_DIR, conversation_id)
+        except (OSError, ValueError) as exc:
+            LOGGER.exception("Failed to remove files for conversation %s", conversation_id)
+            raise HTTPException(status_code=500, detail="无法清理会话附件，请稍后重试。") from exc
+        connection.execute(
+            "DELETE FROM conversations WHERE id = ? AND user_id = ? AND agent_id = ?",
+            (conversation_id, user["id"], normalized_agent_id),
+        )
     return {"deleted": True}
+
+
+@app.get("/api/conversations/{conversation_id}/messages/{message_id}/attachments/{attachment_id}")
+def chat_attachment(
+    conversation_id: str,
+    message_id: int,
+    attachment_id: str,
+    download: bool = False,
+    thumbnail: bool = False,
+    user: dict[str, Any] = Depends(require_current_user),
+) -> Response:
+    """Serve only files attached to a message in an accessible conversation."""
+    with database_connection() as connection:
+        row = connection.execute(
+            "SELECT m.attachments_json, c.user_id, c.agent_id FROM messages m "
+            "JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ? AND c.id = ?",
+            (message_id, conversation_id),
+        ).fetchone()
+    if row is None or row["user_id"] != user["id"]:
+        raise HTTPException(status_code=404, detail="附件不存在或无权访问。")
+    authorized_agent_id(user, row["agent_id"])
+    record = next((item for item in json.loads(row["attachments_json"])
+                   if isinstance(item, dict) and item.get("id") == attachment_id), None)
+    if record is None or (thumbnail and not record["content_type"].startswith("image/")):
+        raise HTTPException(status_code=404, detail="附件不存在。")
+    try:
+        directory = attachment_path(CHAT_ATTACHMENTS_DIR, conversation_id, attachment_id)
+        path = directory / ("thumbnail.jpg" if thumbnail else "original")
+        if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()) or not path.is_file():
+            raise ValueError("Missing file")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="附件文件已不可用。") from exc
+    content_type = "image/jpeg" if thumbnail else record["content_type"]
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if content_type == "text/plain" and not download:
+        return Response(path.read_bytes().decode("utf-8-sig", errors="replace"), media_type="text/plain", headers=headers)
+    return FileResponse(
+        path, media_type=content_type, filename=record["name"], headers=headers,
+        content_disposition_type="attachment" if download or content_type.endswith("wordprocessingml.document") else "inline",
+    )
 
 
 @app.post("/api/chat")
@@ -6030,7 +6096,7 @@ async def chat(
     if len(incoming_files) > MAX_ATTACHMENT_COUNT:
         raise HTTPException(status_code=413, detail="每次最多上传 5 个附件。")
 
-    attachment_names: list[str] = []
+    attachment_uploads: list[tuple[str, bytes]] = []
     attachment_sections: list[str] = []
     image_attachments: list[AgnoImage] = []
     total_image_bytes = 0
@@ -6050,7 +6116,7 @@ async def chat(
             total_image_bytes += len(content)
             if total_image_bytes > MAX_TOTAL_IMAGE_BYTES:
                 raise HTTPException(status_code=413, detail="本轮图片总大小不能超过 20 MB。")
-            attachment_names.append(uploaded_file.filename)
+            attachment_uploads.append((uploaded_file.filename, content))
             continue
 
         try:
@@ -6060,7 +6126,7 @@ async def chat(
         remaining = MAX_TOTAL_ATTACHMENT_CHARS - total_chars
         if remaining <= 0:
             raise HTTPException(status_code=413, detail="附件文字总量超过限制，请减少文件或拆分提问。")
-        attachment_names.append(uploaded_file.filename)
+        attachment_uploads.append((uploaded_file.filename, content))
         attachment_sections.append(f"【附件：{uploaded_file.filename}】\n{extracted[:remaining]}")
         total_chars += min(len(extracted), remaining)
 
@@ -6086,7 +6152,6 @@ async def chat(
             current_conversation_id,
             user["id"],
             normalized_agent_id,
-            is_super_admin=user["role"] == SUPER_ADMIN_ROLE,
         )
     else:
         current_conversation_id = str(uuid.uuid4())
@@ -6131,13 +6196,6 @@ async def chat(
         raise HTTPException(status_code=413, detail="最近对话和附件内容过长，请新建对话或拆分提问。")
 
     current_user_message = history[-1]
-    save_message(
-        current_conversation_id,
-        "user",
-        current_user_message["content"],
-        attachment_names,
-        current_user_message["attachment_text"],
-    )
     conversation_lines = []
     for item in history:
         speaker = "用户" if item["role"] == "user" else "助手"
@@ -6146,7 +6204,9 @@ async def chat(
             line += f"\n\n以下是该条消息中的附件资料：\n{item['attachment_text']}"
         conversation_lines.append(line)
     prompt = "\n\n".join(conversation_lines)
-    retrieval_query = contextualize_knowledge_query(message, prior_messages)
+    # A new image supplies the referent for “this image”; do not replace it
+    # with the subject of an earlier knowledge-library question.
+    retrieval_query = message if image_attachments else contextualize_knowledge_query(message, prior_messages)
     retrieved_documents: list[dict[str, Any]] = []
     try:
         if use_knowledge and message.strip():
@@ -6292,25 +6352,14 @@ async def chat(
                 "\n\n当前账号有知识库目录授权，但本轮没有检索到可直接回答问题的相关内容。这不代表用户无权限。不要编造内部事实或引用历史助手回答；简短说明现有可用资料无法确认即可，不要追问。一般性知识问题仍按正常方式回答。"
             )
 
-    image_gallery: list[dict[str, str]] = []
-    seen_gallery_urls: set[str] = set()
-    if is_knowledge_image_query(message):
-        for document in retrieved_documents:
-            for link in document["media_links"]:
-                if link["url"] in seen_gallery_urls:
-                    continue
-                seen_gallery_urls.add(link["url"])
-                image_gallery.append(link)
-            if (
-                document["media_url"]
-                and Path(document["source_name"]).suffix.lower() in ALLOWED_IMAGE_MIME_TYPES
-                and document["media_url"] not in seen_gallery_urls
-            ):
-                seen_gallery_urls.add(document["media_url"])
-                image_gallery.append({
-                    "label": document["source_name"],
-                    "url": document["media_url"],
-                })
+    if image_attachments:
+        prompt += (
+            "\n\n本轮随消息附带的图片是用户上传的分析对象。描述图片时以这些图片的可见内容为依据，"
+            "不要把历史对话或知识库中的图片当成本轮上传图片。"
+            "只有当前任务需要知识库对照且内容直接相关时才引用参考信息，明确区分上传图片与参考图片。"
+        )
+    # Retrieval supplies candidates, not proof that every image is relevant.
+    # Preserve explicit image references in the answer instead of appending a gallery.
     knowledge_source_ids = sorted({
         document["source_id"] for document in retrieved_documents if document.get("source_id")
     })
@@ -6318,6 +6367,15 @@ async def chat(
         **knowledge_image_aliases(retrieved_documents),
         **history_image_aliases,
     }
+    # Persist only after request preparation succeeds. Files are rolled back
+    # if the message insert fails (including concurrent conversation deletion).
+    try:
+        user_message_id, saved_attachments = await run_in_threadpool(
+            save_chat_message, current_conversation_id, current_user_message, attachment_uploads,
+        )
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        LOGGER.exception("Failed to save chat message for conversation %s", current_conversation_id)
+        raise HTTPException(status_code=500, detail="无法保存聊天消息或附件，请稍后重试。") from exc
 
     def stream_answer() -> Iterator[str]:
         """将 Agno 内容事件编码为浏览器可消费的 SSE 事件。
@@ -6329,6 +6387,8 @@ async def chat(
         answering_status_sent = False
         started_at = time.perf_counter()
         try:
+            if saved_attachments:
+                yield "event: attachments\ndata: " + json.dumps({"message_id": user_message_id, "attachments": saved_attachments}, ensure_ascii=False) + "\n\n"
             if image_aliases:
                 yield (
                     "event: media_aliases\ndata: "
@@ -6393,18 +6453,6 @@ async def chat(
             answer_needs_replacement = existing_answer != streamed_answer
             if answer_needs_replacement:
                 collected_content = [existing_answer]
-            if image_gallery and answer_confirms_relevant_image(existing_answer):
-                missing_images = [
-                    image for image in image_gallery
-                    if f"]({image['url']})" not in existing_answer
-                ]
-                if missing_images:
-                    gallery_markdown = "\n\n**相关图片**\n\n" + "\n\n".join(
-                        markdown_image(image["label"], image["url"])
-                        for image in missing_images
-                    )
-                    collected_content.append(gallery_markdown)
-                    yield f"event: delta\ndata: {json.dumps({'content': gallery_markdown}, ensure_ascii=False)}\n\n"
             final_answer = normalize_knowledge_image_markdown(
                 "".join(collected_content), image_aliases
             )

@@ -5,16 +5,20 @@ from pathlib import Path
 import subprocess
 import unittest
 import uuid
+import sys
 from typing import Any
 
 EDITOR = Path(__file__).resolve().parents[1]
 PROJECT = EDITOR.parents[1]
+sys.path.insert(0, str(PROJECT))
+from workflow_variables import normalize_variable_config, validate_variable_graph
+
 FUNCTIONS = {"normalize_workflow_nodes", "normalize_workflow_graph", "normalize_workflow_position", "workflow_template"}
 source = ast.parse((PROJECT / "app.py").read_text(encoding="utf-8-sig"))
 namespace = {
     "Any": Any, "uuid": uuid, "WORKFLOW_MAX_NODES": 30,
     "WORKFLOW_MAX_EDGES": 120, "WORKFLOW_MAX_INPUT_CHARS": 12000,
-    "KNOWLEDGE_SEARCH_RESULTS": 5,
+    "KNOWLEDGE_SEARCH_RESULTS": 5, "normalize_variable_config": normalize_variable_config, "validate_variable_graph": validate_variable_graph,
 }
 exec(compile(ast.Module(body=[item for item in source.body if isinstance(item, ast.FunctionDef) and item.name in FUNCTIONS], type_ignores=[]), str(PROJECT / "app.py"), "exec"), namespace)
 

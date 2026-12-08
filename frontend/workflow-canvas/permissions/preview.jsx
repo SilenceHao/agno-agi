@@ -1,0 +1,9 @@
+import React, { useState } from "react";
+import { Modal, Pagination, query, RemoteState, Search, useDebounce, useRemote } from "./common.jsx";
+
+export function EffectivePermissionPreview({ api, subject, close }) {
+  const [kind, setKind] = useState("knowledge_folder"), [search, setSearch] = useState(""), [page, setPage] = useState(1);
+  const q = useDebounce(search);
+  const remote = useRemote(api, `/preview?${query({ [subject.type === "role" ? "role_id" : "user_id"]: subject.id, kind, q, page })}`);
+  return <Modal drawer title={`${subject.type === "role" ? "已生效角色授权" : "用户最终权限"} · ${subject.name}`} close={close}><p className="iam-muted">{subject.type === "role" ? "仅展示已保存的授权，不包含尚未提交的修改。" : "由服务端综合全部角色、当前智能体资源归属和工具启停状态计算。"}</p>{remote.data?.is_super_admin && <p className="iam-info">超级管理员绕过角色资源授权限制，工具停用状态仍然生效。</p>}<div className="iam-filters"><div className="iam-segments"><button aria-pressed={kind === "knowledge_folder"} onClick={() => { setKind("knowledge_folder"); setPage(1); }}>知识库目录</button><button aria-pressed={kind === "http_tool"} onClick={() => { setKind("http_tool"); setPage(1); }}>HTTP 工具</button></div><button onClick={remote.reload}>刷新</button></div><Search label="搜索预览资源" value={search} onChange={(value) => { setSearch(value); setPage(1); }} /><RemoteState remote={remote} empty="当前没有匹配的授权资源。"><table><thead><tr><th>资源</th><th>状态</th><th>授权来源</th></tr></thead><tbody>{remote.data?.items.map((item) => <tr key={item.id}><td><strong>{item.name}</strong></td><td><span className={item.available ? "iam-status granted" : "iam-status"}>{item.available ? subject.type === "role" ? "已授权" : "可访问" : "工具已停用"}</span></td><td>{remote.data.is_super_admin ? "超级管理员" : <details className="iam-source-roles"><summary>{item.sources.length} 个角色</summary>{item.sources.map((role) => <div key={role.id}>{role.name}</div>)}</details>}</td></tr>)}</tbody></table></RemoteState><Pagination data={remote.data} change={setPage} /></Modal>;
+}

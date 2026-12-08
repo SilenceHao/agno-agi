@@ -108,6 +108,7 @@ function renderAgentContext() {
 }
 
 function enterAgentWorkspace(agentId, updateHistory = true) {
+  if (window.closePermissionEditor?.(() => enterAgentWorkspace(agentId, updateHistory)) === false) return;
   selectedManagedAgentId = agentId;
   window.showAgentWorkspace?.(agentId, updateHistory);
 }

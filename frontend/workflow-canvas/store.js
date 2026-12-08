@@ -1,5 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import { definitions } from "./nodes/definitions.js";
+import { remapReferences } from "./variables.js";
 import { clampPosition, connectionError, ENTRY_NODE_ID, fingerprint, loadDocument, MAX_EDGES, MAX_NODES, uniqueName } from "./model.js";
 
 const HISTORY_LIMIT = 80;
@@ -96,7 +97,15 @@ export function createWorkflowStore(workflow, resources) {
       if (clipboard.edges.length + document.edges.length > MAX_EDGES) { set({ message: `复制后不能超过 ${MAX_EDGES} 条连线` }); return; }
       const ids = new Map(clipboard.nodes.map(({ id }) => [id, crypto.randomUUID()]));
       get().edit((draft) => {
-        clipboard.nodes.forEach((node) => draft.nodes.push({ ...structuredClone(node), id: ids.get(node.id), name: uniqueName(draft, node.name), position: clampPosition({ x: node.position.x + 48, y: node.position.y + 48 }) }));
+        clipboard.nodes.forEach((node) => {
+          const config = remapReferences(node.config, ids);
+          let parametersText = node.parametersText;
+          if (node.type === "http") {
+            try { parametersText = JSON.stringify(remapReferences({ parameters: JSON.parse(parametersText) }, ids).parameters, null, 2); }
+            catch { /* Preserve invalid JSON verbatim so the user can repair it. */ }
+          }
+          draft.nodes.push({ ...structuredClone(node), config, ...(node.type === "http" ? { parametersText } : {}), id: ids.get(node.id), name: uniqueName(draft, node.name), position: clampPosition({ x: node.position.x + 48, y: node.position.y + 48 }) });
+        });
         clipboard.edges.forEach((edge) => draft.edges.push({ ...edge, id: crypto.randomUUID(), source: ids.get(edge.source), target: ids.get(edge.target) }));
       });
       set({ selection: [...ids.values()], edgeSelection: [] });

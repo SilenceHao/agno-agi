@@ -1,4 +1,5 @@
 import { definitions } from "./nodes/definitions.js";
+import { variableError } from "./variables.js";
 
 export const NODE_WIDTH = 260;
 export const NODE_HEIGHT = 166;
@@ -64,7 +65,9 @@ export function nodeError(node, document, resources) {
       if (!parameters || Array.isArray(parameters) || typeof parameters !== "object") return "参数必须为 JSON 对象";
     } catch { return "参数 JSON 格式不正确"; }
   }
-  return definition.validate(node.config, resources);
+  const config = { ...node.config };
+  for (const key of ["prompt", "query", "value"]) if (config.bindings?.[`/${key}`]) config[key] = "variable";
+  return definition.validate(config, resources) || variableError(node, document, resources);
 }
 
 export function validateDocument(document, resources) {

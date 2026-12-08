@@ -46,10 +46,13 @@ function showToast(message) {
 }
 
 function setRoute(route, title) {
+  const reuseRoleView = window.reusePermissionRoleView?.(route);
+  if (!reuseRoleView && route !== window.currentAdminRoute && window.closePermissionEditor?.(() => setRoute(route, title)) === false) return;
   if (window.closeWorkflowEditor?.(() => setRoute(route, title)) === false) return;
   window.closeAgentEditorPage?.();
   window.currentAdminRoute = route;
   document.body.classList.toggle("agent-picker-mode", route === "agent-picker");
+  document.body.classList.toggle("iam-active", ["users", "roles", "grants", "matrix"].includes(route));
   window.updateAgentContext?.();
   if (route !== "monitoring") window.stopMonitoring?.();
   if (route !== "logs") window.stopCallLogs?.();
@@ -183,12 +186,14 @@ function restoreNavigationGroups() {
 window.showAdminOverview = () => setRoute("overview", "总览");
 window.showAdminToast = showToast;
 window.showAgentPicker = (updateHistory = true) => {
+  if (window.closePermissionEditor?.(() => window.showAgentPicker(updateHistory)) === false) return;
   if (updateHistory && window.location.pathname !== "/admin") {
     window.history.pushState({}, "", "/admin");
   }
   setRoute("agent-picker", "选择智能体");
 };
 window.showAgentWorkspace = (agentId, updateHistory = true) => {
+  if (window.closePermissionEditor?.(() => window.showAgentWorkspace(agentId, updateHistory)) === false) return;
   const workspacePath = `/admin/${encodeURIComponent(agentId)}`;
   if (updateHistory && window.location.pathname !== workspacePath) {
     window.history.pushState({}, "", workspacePath);
@@ -300,6 +305,14 @@ async function refreshOverview() {
 window.refreshAdminOverview = refreshOverview;
 
 function restoreAdminLocation() {
+  const requestedPath = window.location.pathname;
+  if (window.closePermissionEditor?.(() => {
+    window.history.replaceState({}, "", requestedPath);
+    restoreAdminLocation();
+  }) === false) {
+    if (window.hasPermissionEditor?.()) window.history.replaceState({}, "", `/admin/${encodeURIComponent(window.getSelectedAgentId())}`);
+    return;
+  }
   const agentId = agentIdFromPath();
   if (!agentId) {
     window.clearSelectedAgent?.();
@@ -400,8 +413,9 @@ document.querySelector("#global-search").addEventListener("keydown", (event) => 
   const firstVisible = navItems.find((item) => !item.hidden && !item.closest(".nav-group").hidden);
   if (firstVisible) firstVisible.click();
 });
-document.querySelector("#admin-logout").addEventListener("click", async (event) => {
-  const button = event.currentTarget;
+async function logoutAdmin() {
+  if (window.closePermissionEditor?.(logoutAdmin) === false) return;
+  const button = document.querySelector("#admin-logout");
   button.disabled = true;
   try {
     const response = await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
@@ -411,7 +425,8 @@ document.querySelector("#admin-logout").addEventListener("click", async (event) 
     showToast(error.message);
     button.disabled = false;
   }
-});
+}
+document.querySelector("#admin-logout").addEventListener("click", logoutAdmin);
 
 restoreNavigationGroups();
 // Agent and workflow modules are deferred scripts loaded after this file.

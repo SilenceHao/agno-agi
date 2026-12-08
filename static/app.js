@@ -52,6 +52,7 @@ let imageLightboxPan = null;
 const messages = [];
 let selectedFiles = [];
 let selectedPreviewUrls = [];
+const messagePreviewUrls = new Set();
 let renderScheduled = false;
 let conversationId = null;
 let busy = false;
@@ -83,6 +84,8 @@ function showLoginRequired() {
   conversationId = null;
   localStorage.removeItem(activeConversationKey());
   messages.length = 0;
+  if (imageLightbox.open) imageLightbox.close();
+  renderMessages();
   selectedFiles = [];
   fileInput.value = "";
   renderFiles();
@@ -394,7 +397,7 @@ function enhanceCodeBlocks(container) {
 function openImageLightbox(image) {
   if (imageLightbox.open) return;
   const description = image.alt || "图片预览";
-  imageLightboxImage.src = image.currentSrc || image.src;
+  imageLightboxImage.src = image.dataset.originalSrc || image.currentSrc || image.src;
   imageLightboxImage.alt = description;
   imageLightboxCaption.textContent = description;
   imageLightboxZoom = 1;
@@ -573,7 +576,64 @@ function renderMarkdown(message) {
   return html;
 }
 
+function renderMessageAttachments(records) {
+  const container = document.createElement("div");
+  container.className = "message-attachments";
+  for (const record of records) {
+    if (typeof record === "string") {
+      const label = document.createElement("span");
+      label.className = "chat-attachment is-file";
+      label.textContent = record.split(".").pop().toUpperCase().slice(0, 4);
+      label.title = `${record}\n旧附件仅保存了文件名，无法预览原文件`;
+      label.setAttribute("aria-label", label.title);
+      container.append(label);
+      continue;
+    }
+    const isImage = record.content_type?.startsWith("image/");
+    const card = document.createElement(!isImage && record.url ? "a" : "div");
+    card.className = `chat-attachment ${isImage ? "is-image" : "is-file"}`;
+    const status = record.status === "sending" ? " · 正在保存" : record.status === "unconfirmed" ? " · 保存状态未确认" : "";
+    card.title = record.name + status;
+    if (isImage) {
+      const image = document.createElement("img");
+      image.src = record.local_url || record.thumbnail_url || record.url;
+      image.dataset.originalSrc = record.local_url || record.url;
+      image.alt = record.name;
+      image.loading = "lazy";
+      image.dataset.imageZoom = "";
+      image.tabIndex = 0;
+      image.setAttribute("role", "button");
+      image.setAttribute("aria-label", `放大图片：${record.name}`);
+      image.addEventListener("error", () => {
+        image.hidden = true;
+        const fallback = document.createElement("span");
+        fallback.textContent = "图片";
+        card.append(fallback);
+        card.title = `${record.name} · 预览不可用`;
+        card.setAttribute("aria-label", card.title);
+      }, { once: true });
+      card.append(image);
+    } else {
+      card.textContent = record.name.split(".").pop().toUpperCase().slice(0, 4);
+      if (record.url) {
+        const canPreview = ["application/pdf", "text/plain"].includes(record.content_type);
+        card.href = canPreview ? record.url : record.download_url || record.url;
+        card.target = "_blank";
+        card.rel = "noopener noreferrer";
+        card.title += canPreview ? " · 点击预览" : " · 点击下载";
+      }
+      card.setAttribute("aria-label", card.title);
+    }
+    container.append(card);
+  }
+  return container;
+}
+
 function renderMessages() {
+  const activeUrls = new Set(messages.flatMap((message) => (message.attachments || []).map((file) => file.local_url).filter(Boolean)));
+  for (const url of messagePreviewUrls) {
+    if (!activeUrls.has(url)) { URL.revokeObjectURL(url); messagePreviewUrls.delete(url); }
+  }
   const isWelcomeView = messages.length === 0;
   welcome.hidden = !isWelcomeView;
   appChatLayout.classList.toggle("welcome-mode", isWelcomeView);
@@ -592,15 +652,7 @@ function renderMessages() {
     if (message.content) bubble.innerHTML = renderMarkdown(message);
     else if (message.pending) bubble.innerHTML = '<span class="typing-indicator"><span>思考中</span><i></i><i></i><i></i></span>';
     if (message.attachments?.length) {
-      const attachments = document.createElement("div");
-      attachments.className = "message-attachments";
-      message.attachments.forEach((filename) => {
-        const attachment = document.createElement("span");
-        attachment.className = "message-attachment";
-        attachment.textContent = filename;
-        attachments.append(attachment);
-      });
-      content.append(attachments);
+      content.append(renderMessageAttachments(message.attachments));
     }
     if (message.reasoningEnabled && (message.pending || message.reasoning)) {
       const reasoningPanel = document.createElement("details");
@@ -895,7 +947,7 @@ function closeSidebar() {
   accountMenuTrigger.setAttribute("aria-expanded", "false");
 }
 
-async function readStream(response, assistantMessage) {
+async function readStream(response, assistantMessage, userMessage) {
   if (!response.body) throw new Error("浏览器无法读取流式响应，请刷新页面后重试。");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -914,6 +966,10 @@ async function readStream(response, assistantMessage) {
       if (eventName === "delta" && typeof data.content === "string") {
         assistantMessage.content += data.content;
         scheduleRender();
+      } else if (eventName === "attachments" && Array.isArray(data.attachments)) {
+        userMessage.id = data.message_id;
+        userMessage.attachments = data.attachments;
+        renderMessages();
       } else if (eventName === "media_aliases" && data.aliases && typeof data.aliases === "object") {
         assistantMessage.mediaAliases = data.aliases;
         scheduleRender();
@@ -960,9 +1016,14 @@ async function sendMessage(prefill = null) {
     return;
   }
   document.querySelector(".error-note")?.remove();
-  const attachmentNames = selectedFiles.map((file) => file.name);
+  const attachmentRecords = selectedFiles.map((file) => {
+    const localUrl = isImageFile(file) ? URL.createObjectURL(file) : null;
+    if (localUrl) messagePreviewUrls.add(localUrl);
+    return { name: file.name, size: file.size, content_type: localUrl ? "image/preview" : file.type, local_url: localUrl, status: "sending" };
+  });
   const deepThinkingEnabled = thinkingToggle.getAttribute("aria-pressed") === "true";
-  messages.push({ role: "user", content: question || "请阅读我上传的资料，并帮我处理。", attachments: attachmentNames });
+  const userMessage = { role: "user", content: question || "请阅读我上传的资料，并帮我处理。", attachments: attachmentRecords };
+  messages.push(userMessage);
   const assistantMessage = {
     role: "assistant",
     content: "",
@@ -1017,13 +1078,16 @@ async function sendMessage(prefill = null) {
       if (conversationId) localStorage.setItem(activeConversationKey(), conversationId);
       const savedConversation = (await loadConversations()).find((item) => item.id === conversationId);
       activeTitle.textContent = savedConversation?.title || "新对话";
-      await readStream(response, assistantMessage);
+      await readStream(response, assistantMessage, userMessage);
     }
     delete assistantMessage.pending;
     const updatedConversation = (await loadConversations()).find((item) => item.id === conversationId);
     activeTitle.textContent = updatedConversation?.title || "新对话";
     streamStatus.textContent = selectedWorkflowId ? "工作流已完成。" : "回答已完成。";
   } catch (error) {
+    for (const attachment of userMessage.attachments) {
+      if (attachment.status === "sending") attachment.status = "unconfirmed";
+    }
     assistantMessage.reasoningState = "complete";
     assistantMessage.content = assistantMessage.content
       ? `${assistantMessage.content}\n\n---\n\n**连接中断：** ${error.message}`
@@ -1105,6 +1169,8 @@ logoutTrigger.addEventListener("click", async () => {
     conversationId = null;
     localStorage.removeItem(activeConversationKey());
     messages.length = 0;
+    if (imageLightbox.open) imageLightbox.close();
+    renderMessages();
     selectedFiles = [];
     fileInput.value = "";
     renderFiles();

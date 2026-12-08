@@ -8,9 +8,10 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=agent-mark-v1">
   <link rel="stylesheet" href="/static/knowledge.css?v=admin-workbench-v5">
   <link rel="stylesheet" href="/static/tools.css?v=admin-workbench-v2">
-  <link rel="stylesheet" href="/static/admin/workflow-canvas/flow.css?v=workflow-ide-fullscreen-7">
+  <link rel="stylesheet" href="/static/admin/workflow-canvas/flow.css?v=workflow-variables-1">
   <link rel="stylesheet" href="/static/admin/admin.css?v=workflow-ide-1">
 
+  <link rel="stylesheet" href="/static/admin/permissions/app.css?v=iam-1">
 </head>
 <body class="agent-picker-mode">
   <svg aria-hidden="true" width="0" height="0" style="position:absolute;overflow:hidden">
@@ -216,72 +217,7 @@
             <p class="call-logs-privacy-note">日志仅保留调用类型、状态、耗时和统计摘要，不记录用户问题、模型回答、接口参数或鉴权信息。</p>
           </section>
           <section class="card module-placeholder" id="module-placeholder" hidden><span class="placeholder-icon"><svg><use href="#i-grid"/></svg></span><h2>此模块尚未接入</h2><p>当前阶段已将知识库和 HTTP 工具接入管理工作台。该模块可以在后续阶段按同一权限与资源模型扩展。</p><div class="button-row"><button class="btn" type="button" data-open-view="knowledge">打开知识库</button><button class="btn" type="button" data-open-view="tools">打开工具管理</button></div></section>
-          <section class="permission-layout" id="permission-layout" hidden>
-            <section class="permission-panel" id="permission-users-panel" hidden>
-              <div class="permission-user-toolbar"><a class="btn" id="business-registration-link" target="_blank" rel="noopener" hidden>业务注册链接</a><label class="permission-user-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-user-search" type="search" maxlength="100" placeholder="搜索账号或角色" aria-label="搜索账号或角色" /></label><span id="permission-user-count"></span></div>
-              <div class="permission-user-list-heading" aria-hidden="true"><span>用户账号</span><span>已分配角色</span><span>操作</span></div>
-              <div class="permission-user-list" id="permission-user-list"></div>
-              <div class="permission-pagination" id="permission-user-pagination"></div>
-            </section>
-            <section class="permission-panel" id="permission-roles-panel" hidden>
-              <div class="permission-role-toolbar"><label class="permission-user-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-role-search" type="search" maxlength="100" placeholder="搜索角色名称或说明" aria-label="搜索角色" /></label><span id="permission-role-count"></span><button class="btn btn-primary" id="permission-role-create" type="button">＋ 新建角色</button></div>
-              <div class="permission-role-workspace">
-                <div class="permission-role-list-column"><div class="permission-role-list" id="permission-role-list" aria-label="业务角色"></div><div class="permission-pagination" id="permission-role-pagination"></div></div>
-                <div class="permission-role-detail-column">
-                  <section class="permission-role-summary" id="permission-role-summary" hidden>
-                    <div class="permission-role-summary-copy"><h2 id="permission-role-detail-name"></h2><p id="permission-role-detail-description"></p><span id="permission-role-user-count"></span></div>
-                    <button class="permission-delete-role" id="permission-role-delete" type="button">删除角色</button>
-                  </section>
-                  <form class="permission-role-editor" id="permission-role-editor" hidden>
-                    <input type="hidden" name="id" />
-                    <div class="permission-role-form-fields"><label>角色名称<input name="name" maxlength="80" required /></label><label>角色说明<input name="description" maxlength="500" /></label></div>
-                    <div class="permission-role-editor-footer"><span>保存后立即更新角色信息。</span><div><button class="btn permission-role-edit-cancel" id="permission-role-edit-cancel" type="button">取消</button><button class="btn btn-primary" type="submit">保存角色</button></div></div>
-                  </form>
-                  <div class="permission-role-empty" id="permission-role-empty">选择一个角色查看详细信息，或新建角色。</div>
-                  <section class="permission-role-insights" id="permission-role-insights" hidden>
-                    <div class="permission-insight-block"><div class="permission-section-heading"><h3>角色权限</h3><span id="permission-role-permission-count"></span></div><div class="permission-role-metrics" id="permission-role-permissions" aria-label="角色权限摘要"></div><button class="permission-inline-link" id="permission-open-role-grants" type="button">查看 / 编辑完整授权</button></div>
-                    <div class="permission-insight-block"><div class="permission-section-heading"><h3>已分配用户</h3><span id="permission-role-member-count"></span></div><details class="permission-member-details"><summary>查看用户列表</summary><div class="permission-member-details-body"><label class="permission-member-search"><input id="permission-role-member-search" type="search" maxlength="100" placeholder="搜索此角色下的用户" aria-label="搜索该角色下的用户" /></label><div class="permission-role-associations" id="permission-role-members"></div><div class="permission-pagination" id="permission-role-member-pagination"></div></div></details></div>
-                  </section>
-                </div>
-              </div>
-            </section>
-            <section class="permission-panel" id="permission-grants-panel" hidden>
-              <div class="permission-grant-workspace">
-                <section class="permission-grant-role-column" aria-label="角色列表">
-                  <div class="permission-grant-toolbar"><label class="permission-user-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-grant-role-search" type="search" maxlength="100" placeholder="搜索角色" aria-label="搜索授权角色" /></label><span id="permission-grant-role-count"></span></div>
-                  <div class="permission-grant-role-list" id="permission-grant-role-list"></div>
-                  <div class="permission-pagination" id="permission-grant-role-pagination"></div>
-                </section>
-                <section class="permission-grant-editor" id="permission-grant-editor" aria-label="资源授权配置">
-                  <div class="permission-grant-role-summary" id="permission-grant-role-summary">选择角色以查看和配置资源授权。</div>
-                  <div class="permission-grant-grid" id="permission-grant-grid">
-                    <section>
-                      <div class="permission-section-heading"><h3>知识库目录</h3><span>可检索并读取这些目录中的资料</span></div>
-                      <div class="permission-grant-resource-toolbar"><label class="permission-grant-resource-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-folder-grant-search" type="search" maxlength="100" placeholder="搜索知识库目录" aria-label="搜索可授权知识库目录" /></label><span id="permission-folder-grant-count"></span></div>
-                      <div id="permission-folder-grants" class="permission-resource-list"></div>
-                    </section>
-                    <section>
-                      <div class="permission-section-heading"><h3>HTTP 工具</h3><span>仅授权且启用的工具会交给智能体</span></div>
-                      <div class="permission-grant-resource-toolbar"><label class="permission-grant-resource-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-tool-grant-search" type="search" maxlength="100" placeholder="搜索 HTTP 工具" aria-label="搜索可授权 HTTP 工具" /></label><span id="permission-tool-grant-count"></span></div>
-                      <div id="permission-tool-grants" class="permission-resource-list"></div>
-                    </section>
-                  </div>
-                  <div class="permission-grant-footer"><span id="permission-grant-save-status" role="status"></span><div><button class="btn permission-grant-reset" id="permission-grant-reset" type="button" hidden>放弃更改</button><button class="btn btn-primary" id="permission-grant-save" type="button" disabled>保存资源授权</button></div></div>
-                </section>
-              </div>
-            </section>
-            <section class="permission-panel" id="permission-matrix-panel" hidden>
-              <div class="permission-matrix-toolbar"><label class="permission-user-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-matrix-search" type="search" maxlength="100" placeholder="搜索角色、成员或资源" aria-label="搜索权限矩阵" /></label><span id="permission-matrix-count"></span></div>
-              <div class="permission-matrix" id="permission-matrix"></div>
-              <div class="permission-pagination" id="permission-matrix-pagination"></div>
-            </section>
-            <dialog class="permission-dialog" id="permission-role-dialog" aria-labelledby="permission-role-dialog-title">
-              <form id="permission-role-create-form"><div class="permission-panel-heading"><div><h2 id="permission-role-dialog-title">新建角色</h2><p>先创建角色，再为角色授权知识库目录与 HTTP 工具。</p></div><button type="button" id="permission-role-dialog-close" aria-label="关闭">×</button></div><label>角色名称<input name="name" maxlength="80" required placeholder="例如：运营人员" /></label><label>角色说明<input name="description" maxlength="500" placeholder="描述该角色的资源访问范围" /></label><div class="permission-dialog-actions"><button class="btn" type="button" id="permission-role-dialog-cancel">取消</button><button class="btn btn-primary" type="submit">创建角色</button></div></form>
-            </dialog>
-            <dialog class="permission-dialog permission-assignment-dialog" id="permission-assignment-dialog" aria-labelledby="permission-assignment-title">
-              <form id="permission-assignment-form"><div class="permission-panel-heading"><div><h2 id="permission-assignment-title">分配用户角色</h2><p id="permission-assignment-description"></p></div><button type="button" id="permission-assignment-close" aria-label="关闭">×</button></div><label class="permission-user-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg><input id="permission-assignment-search" type="search" maxlength="100" placeholder="搜索角色名称或说明" aria-label="搜索可分配角色" /></label><div class="permission-assignment-count" id="permission-assignment-count"></div><div class="permission-assignment-list" id="permission-assignment-list"></div><div class="permission-dialog-actions"><button class="btn" type="button" id="permission-assignment-cancel">取消</button><button class="btn btn-primary" id="permission-assignment-save" type="submit">保存角色分配</button></div></form>
-            </dialog>
-          </section>
+          <section id="permission-layout" hidden aria-label="IAM"><div id="permission-root"></div></section>
         </section>
         <section class="knowledge-layout" id="knowledge-layout" aria-label="知识库管理" hidden>
           <div class="knowledge-header">
@@ -382,12 +318,12 @@
     </main>
   </div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/admin/admin.js?v=workflow-ide-1" defer></script>
+  <script src="/static/admin/admin.js?v=iam-1-workflow-ide-1" defer></script>
   <script src="/static/knowledge.js?v=excel-import-v2" defer></script>
   <script src="/static/tools.js?v=admin-workbench-v1" defer></script>
-  <script src="/static/admin/permissions.js?v=admin-login-1" defer></script>
-  <script src="/static/admin/workflows.js?v=workflow-ide-fullscreen-7" defer></script>
-  <script src="/static/admin/agents.js?v=admin-login-1" defer></script>
+  <script src="/static/admin/permissions.js?v=iam-1" defer></script>
+  <script src="/static/admin/workflows.js?v=workflow-variables-1" defer></script>
+  <script src="/static/admin/agents.js?v=iam-1-admin-login-1" defer></script>
   <script src="/static/admin/retrieval.js?v=admin-login-1" defer></script>
   <script src="/static/admin/monitoring.js?v=admin-login-1" defer></script>
   <script src="/static/admin/call-logs.js?v=admin-login-1" defer></script>
