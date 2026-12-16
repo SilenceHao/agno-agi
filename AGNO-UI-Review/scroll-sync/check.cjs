@@ -1,0 +1,82 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {chromium} = require('C:/Users/Administrator/AppData/Local/npm-cache/_npx/9833c18b2d85bc59/node_modules/playwright');
+const root = process.cwd();
+const project = path.join(root, 'platform-resource-decoupling');
+const frontend = path.join(project, 'frontend/workflow-canvas');
+const output = path.join(root, 'AGNO-UI-Review/scroll-sync');
+const tree = JSON.parse(fs.readFileSync(path.join(output, 'catalogue.json'), 'utf8'));
+const initial = tree.flatMap(group => group.menus.filter(menu => !menu.locked).map(menu => menu.code));
+const role = {workbench_permission_tree: tree, workbench_permissions: initial};
+const {buildSync} = require(path.join(frontend, 'node_modules/esbuild'));
+const compiled = buildSync({stdin: {contents: `import React, {useState} from 'react';import {createRoot} from 'react-dom/client';import {WorkbenchPermissions} from './permissions/workbench.jsx';function Test(){const [selected,setSelected]=useState(${JSON.stringify(initial)});return <WorkbenchPermissions role={${JSON.stringify(role)}} selected={selected} busy={false} update={next=>{window.permissionUpdates++;setSelected(next)}}/>}window.permissionUpdates=0;createRoot(document.getElementById('test')).render(<Test/>);`, resolveDir: frontend, loader: 'jsx'}, bundle:true,format:'iife',write:false}).outputFiles[0].text;
+const styles = ['static/theme.css','frontend/workflow-canvas/permissions/permissions.css'].map(file=>fs.readFileSync(path.join(project,file),'utf8')).join('\n');
+(async()=>{
+  const browser = await chromium.launch({channel:'chrome',headless:true});
+  try {
+    const page = await browser.newPage({viewport:{width:1728,height:864}});
+    const errors=[];page.on('pageerror',error=>errors.push(error.message));
+    await page.setContent(`<html data-theme="dark"><head><meta charset="utf-8"><style>${styles}\nhtml,body{margin:0;height:100%;overflow:hidden;background:var(--bg0);font-family:Inter,system-ui,sans-serif}.iam-page{padding:24px;height:100%;box-sizing:border-box}#test{display:flex;height:540px;width:1200px;overflow:hidden;background:var(--bg2);border:1px solid var(--line);border-radius:12px}</style></head><body><div class="iam-page"><div id="test"></div></div></body></html>`);
+    await page.addScriptTag({content:compiled});
+    const nav = page.getByRole('navigation',{name:/./});
+    const scroll = page.locator('.access-scroll');
+    await nav.locator('button[aria-current=true]').waitFor();
+    const active = () => nav.locator('button[aria-current=true]').evaluate(button=>button.childNodes[0].textContent);
+    assert.equal(await active(),tree[0].group);
+    await scroll.hover();
+    const down=[];
+    for(let step=0;step<12;step++){
+      await page.mouse.wheel(0,90);await page.waitForTimeout(70);
+      down.push(await active());
+    }
+    console.log('DOWN',JSON.stringify([...new Set(down)]));
+    assert.equal(await active(),tree.at(-1).group,'Bottom of scroll must select the final parent');
+    await nav.locator('button').last().click();await page.waitForTimeout(100);
+    assert.equal(await active(),tree.at(-1).group,'Clicking the final parent at bottom must keep it selected');
+    console.log('BOTTOM',JSON.stringify(await scroll.evaluate(el=>({scrollTop:el.scrollTop,scrollHeight:el.scrollHeight,clientHeight:el.clientHeight,sections:[...el.querySelectorAll('.access-group')].map(section=>({group:section.dataset.group,top:section.getBoundingClientRect().top-el.getBoundingClientRect().top}))}))));
+    await page.screenshot({path:path.join(output,'wheel-down.png')});
+    await scroll.hover();
+    const up=[];
+    for(let step=0;step<12;step++){
+      await page.mouse.wheel(0,-90);await page.waitForTimeout(70);
+      up.push(await active());
+    }
+    assert.equal(await active(),tree[0].group);
+    assert.ok(new Set(down).size>=3,'Wheel down must change the active parent through multiple groups');
+    assert.ok(new Set(up).size>=3,'Wheel up must change the active parent through multiple groups');
+    await nav.locator('button').nth(2).click();
+    await page.waitForTimeout(100);
+    assert.equal(await active(),tree[2].group);
+    const search=page.getByRole('searchbox');
+    await search.fill(tree[1].menus[0].title);await page.waitForTimeout(100);
+    assert.equal(await active(),tree[1].group);
+    await search.fill('no-such-permission');
+    assert.equal(await nav.locator('button').count(),0);
+    await search.fill('');await page.waitForTimeout(100);
+    assert.equal(await active(),tree[0].group);
+    await page.locator('.access-tools>button').click();
+    await page.waitForTimeout(100);
+    await page.locator('.access-tools>button').click();
+    await nav.locator('button').nth(1).click();await page.waitForTimeout(100);
+    assert.equal(await active(),tree[1].group);
+    assert.equal(await page.evaluate(()=>window.permissionUpdates),0,'Navigation must never change permission selections');
+    await page.screenshot({path:path.join(output,'click-and-expand.png')});
+    await page.locator('.access-group header button').nth(1).click();await page.waitForTimeout(100);
+    await nav.locator('button').nth(1).click();await page.waitForTimeout(100);
+    assert.equal(await page.locator('.access-group header button').nth(1).getAttribute('aria-expanded'),'true');
+    assert.equal(await active(),tree[1].group);
+    await page.locator('.access-filter button').nth(1).click();await page.waitForTimeout(100);
+    assert.equal(await nav.locator('button').count(),4);
+    await page.locator('.access-filter button').nth(2).click();await page.waitForTimeout(100);
+    assert.equal(await nav.locator('button').count(),2);
+    await page.locator('.access-filter button').first().click();await page.waitForTimeout(100);
+    assert.equal(await nav.locator('button').count(),tree.length);
+    assert.equal(await page.evaluate(()=>window.permissionUpdates),0);
+    await page.locator('html').evaluate(el=>el.dataset.theme='light');
+    await scroll.hover();await page.mouse.wheel(0,180);await page.waitForTimeout(100);
+    await page.screenshot({path:path.join(output,'light.png')});
+    assert.deepEqual(errors,[]);
+    console.log('PASS wheel down/up, parent click, search, empty search, collapse/expand, themes and unchanged permission selections');
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1});
