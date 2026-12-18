@@ -384,6 +384,40 @@ dialog.rp-detail{width:min(560px,100vw);max-width:100vw}.rp-detail>.pad{padding:
 .rp-trial .rp-modes{display:block;margin:0 0 6px}
 @media(max-width:580px){.rp-modes{grid-template-columns:1fr;gap:6px}.rp-mode{min-height:58px}.rp-mode-current{align-items:flex-start;flex-wrap:wrap}.rp-mode-current small{margin-left:22px;width:100%}}
 
+/* Conversation-aware retrieval debugging */
+.rp-mode-switch{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-md)}
+.rp-mode-switch button{min-width:0;min-height:34px;display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--t2);font-size:12px;white-space:nowrap}
+.rp-mode-switch button:hover{background:var(--bg3);color:var(--t1)}
+.rp-mode-switch button[aria-pressed=true]{border-color:var(--accent-b);background:var(--accent-s);color:var(--accent-h)}
+.rp-mode-switch button svg{flex:none}
+.rp-history{display:grid;gap:8px;padding:10px;background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-md)}
+.rp-history>.between h3,.rp-fields>.between h3{font-size:13px;font-weight:550}
+.rp-history-note{margin:-3px 0 0;color:var(--t3);font-size:11px;line-height:1.5}
+.rp-turn-list{display:grid;gap:8px;max-height:156px;overflow:auto;padding-right:2px;overscroll-behavior:contain}
+.rp-turn{display:grid;gap:7px;padding:9px;background:var(--bg1);border:1px solid var(--line);border-radius:var(--radius-sm)}
+.rp-turn>.between{align-items:center}
+.rp-turn-label{color:var(--t3);font-size:11px}
+.rp-remove-turn{font-size:11px}
+.rp-turn .form{gap:4px;font-size:11px;color:var(--t3)}
+.rp-turn textarea{min-height:44px;max-height:82px;padding:7px 9px;font-size:12px;line-height:1.5}
+.rp-add-turn{justify-content:center;background:var(--bg1)}
+.rp-context-turn{display:inline-block;text-align:left;line-height:1.7;color:var(--t2)}
+.rp-context-turn b{color:var(--t3);font-weight:500}
+.rp-answer-view{display:grid;align-content:start;gap:14px}
+.rp-answer-card{padding:18px 20px;background:var(--bg1);border:1px solid var(--accent-b);border-radius:var(--radius-lg)}
+.rp-answer-title{display:flex;align-items:center;gap:8px;color:var(--t1);font-size:14px;font-weight:550}
+.rp-answer-title svg{color:var(--accent-h)}
+.rp-answer-title .token{margin-left:auto}
+.rp-answer-card p{margin:14px 0;color:var(--t1);font-size:14px;line-height:1.85;white-space:pre-line}
+.rp-answer-card>small{color:var(--t3);font-size:11px}
+.rp-answer-support{display:grid;gap:12px}
+.rp-answer-support h3{margin:0}
+.rp-answer-source{padding:10px 12px;background:var(--bg2);border:1px solid var(--line);border-radius:var(--radius-md)}
+.rp-answer-disclaimer{display:flex;align-items:flex-start;gap:6px;margin:0;color:var(--t3);font-size:11px;line-height:1.6}
+.rp-answer-disclaimer svg{flex:none;color:var(--accent-h)}
+@media(max-width:850px){.rp-turn-list{max-height:190px}.rp-answer-card{padding:14px}}
+@media(max-width:580px){.rp-mode-switch button{font-size:11px;padding-inline:4px}.rp-history{padding:8px}.rp-answer-card p{font-size:13px}}
+
 
 </style>
 </head>
@@ -1054,7 +1088,7 @@ const retrievalDemo = (()=>{
     const saved={results,factor,distance,expand,rerank}
     return {name,description,icon,updated:'12-15 14:32',saved,draft:{...saved}}
   })
-  let pane='config', filter='', stage=5, trace=null
+  let pane='config', filter='', stage=5, trace=null, debugMode='single'
   const current=()=>policies[0]
   const changed=p=>Object.keys(p.saved).filter(k=>p.draft[k]!==p.saved[k]).length
   const action=(key,label,icon='',style='btn')=>`<button type="button" class="${style}" data-rp="${key}">${icon?ic(icon,15):''}${label}</button>`
@@ -1209,7 +1243,12 @@ const retrievalDemo = (()=>{
   const original=x=>`${x.body}\n${paragraphs[x.id][2]}`
   const position=x=>`第 ${paragraphs[x.id][0]} 段 · 第 ${paragraphs[x.id][1]} 页`
   const example='南粤集采系统一共有几个模块？'
-  let trial,query=example,scope=0
+  const dialogueFollowUp='一共有几个模块？'
+  const dialogueExample=[
+    {user:'南粤分析汇主要提供什么能力？',assistant:'南粤分析汇提供数据看板、专题分析及报表管理模块。'},
+    {user:'专题分析结果怎么查看？',assistant:'管理人员可按组织、时间范围筛选经营指标，并将专题分析结果导出为报表。'}
+  ]
+  let trial,query=example,scope=0,dialogue=dialogueExample.map(turn=>({...turn}))
   function vectorCandidates(d,question){
     const clean=question.replace(/^(请问|麻烦问下|我想知道|帮我查一下)/,'').replace(/[？?。]+$/,'')
     const seeded=clean===example.slice(0,-1)
@@ -1277,36 +1316,91 @@ const retrievalDemo = (()=>{
     }
     return {sent,topN,timedOut,stop,reranked,returned,ordered,final,duration}
   }
+  function contextualQuery(){
+    const history=dialogue.map(turn=>({user:turn.user,assistant:turn.assistant}))
+    const recent=history.slice(-3)
+    const context=recent.flatMap(turn=>[turn.user,turn.assistant]).filter(Boolean).join('\n')
+    const latestAssistant=[...dialogue].reverse().find(turn=>turn.assistant.trim())?.assistant.trim()||''
+    const priorQuestions=recent.map(turn=>turn.user.trim()).filter(Boolean)
+    const retrievalQuestion=[...priorQuestions,query.trim()].filter(Boolean).join(' ')
+    return {context,retrievalQuestion,latestAssistant,history,used:priorQuestions.length>0}
+  }
   function simulate(){
     const d={...trial},question=query.trim()
-    const vectors=vectorCandidates(d,question)
+    const contextInfo=debugMode==='dialogue'?contextualQuery():null
+    const retrievalQuestion=contextInfo?.retrievalQuestion||question
+    const vectors=vectorCandidates(d,retrievalQuestion)
     const filtered=filterByDistance(d,vectors.raw)
     const ranked=scoreCandidates(d,filtered.passed)
     const times=[0,vectors.queries.length>1?8:2,22+vectors.hits*2,15,filtered.rounds.length*8,ranked.duration,1]
-    return {d,question,scope,policy:current().name,...vectors,...filtered,...ranked,times,total:times.reduce((a,b)=>a+b)}
+    const answer=debugMode==='dialogue'?dialogueAnswer(ranked.final,contextInfo):null
+    const answerTime=debugMode==='dialogue'?460:0
+    return {d,question,retrievalQuestion,contextInfo,answer,answerTime,scope,policy:current().name,...vectors,...filtered,...ranked,times,total:times.reduce((a,b)=>a+b)+answerTime}
+  }
+  function dialogueAnswer(final,contextInfo){
+    if(!final.length)return {text:'当前检索范围内没有找到足够相关的知识片段，暂时无法基于资料回答。',sources:[]}
+    const analysis=final.find(item=>item.file.includes('南粤分析汇'))
+    if(contextInfo?.used&&analysis){
+      return {text:'结合前文关于南粤分析汇的讨论，检索资料显示它包含数据看板、专题分析和报表管理 3 个模块。',sources:[analysis]}
+    }
+    return {text:`根据检索到的资料，${final.slice(0,2).map(item=>item.body).join(' ')}`,sources:final.slice(0,2)}
+  }
+  function historyEditor(){
+    return dialogue.map((turn,index)=>`<article class="rp-turn">
+      <div class="between"><span class="rp-turn-label">第 ${index+1} 轮</span><button type="button" class="link rp-remove-turn" data-rp="remove-turn:${index}" aria-label="删除第 ${index+1} 轮">移除</button></div>
+      <label class="form"><span>用户</span><textarea data-history="${index}:user" rows="2" maxlength="500">${esc(turn.user)}</textarea></label>
+      <label class="form"><span>助手</span><textarea data-history="${index}:assistant" rows="2" maxlength="1000">${esc(turn.assistant)}</textarea></label>
+    </article>`).join('')
+  }
+  function modeSwitch(){
+    return `<div class="rp-mode-switch" role="group" aria-label="调试场景">
+      <button type="button" data-rp="mode:single" aria-pressed="${debugMode==='single'}">${ic('search',14)}独立检索</button>
+      <button type="button" data-rp="mode:dialogue" aria-pressed="${debugMode==='dialogue'}">${ic('chat',14)}正式对话调试</button>
+    </div>`
   }
   function debug(){
     return `<div class="box rp-page rp-debug"><aside class="rp-rail">
-      <div class="between">${action('config','返回策略','back','btn ghost')}<small>独立测试</small></div>
+      <div class="between">${action('config','返回策略','back','btn ghost')}</div>${modeSwitch()}
       <div class="rp-fields stack"><div class="rp-readonly"><span>检索策略</span><b>${esc(current().name)}</b><small>全局适用</small></div>
       <label class="form">测试范围<select id="rp-scope">${scopes.map((s,i)=>`<option value="${i}" ${i===scope?'selected':''}>${s}</option>`).join('')}</select></label>
-      <label class="form">测试问题<textarea id="rp-query" rows="3" maxlength="500" required>${esc(query)}</textarea></label>
+      ${debugMode==='dialogue'?`<section class="rp-history">
+        <div class="between"><h3>对话历史</h3><button type="button" class="link" data-rp="load-dialogue">载入示例</button></div>
+        <p class="rp-history-note">编辑最近的多轮对话，观察上下文如何影响本次检索。</p>
+        <div class="rp-turn-list">${historyEditor()}</div>
+        <button type="button" class="btn sm rp-add-turn" data-rp="add-turn">${ic('plus',14)}添加一轮历史</button>
+      </section>`:''}
+      <label class="form">${debugMode==='dialogue'?'当前问题':'测试问题'}<textarea id="rp-query" rows="3" maxlength="500" required>${esc(query)}</textarea></label>
       <div class="between"><h3>临时参数</h3>${action('reset','恢复策略值','','link')}</div>
       <div class="rp-trial rp-options">${controls(trial,true)}</div>
-      <small>独立测试不读取会话历史。临时调整只在调试台生效。</small></div>
-      <div class="rp-run">${action('run','运行测试','play','btn pri wide')}${action('apply','带回策略草稿','','btn wide')}</div>
+      <small>${debugMode==='dialogue'?'对话历史仅用于本次离线调试，不会写入真实会话。':'独立检索不读取会话历史。'}临时调整只在调试台生效。</small></div>
+      <div class="rp-run">${action('run',debugMode==='dialogue'?'运行对话调试':'运行检索测试','play','btn pri wide')}${action('apply','带回策略草稿','','btn wide')}</div>
       </aside><section class="rp-main">${report()}</section></div>`
   }
-  const stages=['请求参数','查询处理','混合候选','阈值筛选','一次回退','重排序','最终召回']
+  const retrievalStages=['请求参数','查询处理','混合候选','阈值筛选','一次回退','重排序','最终召回']
+  const stages=()=>debugMode==='dialogue'?['请求参数','对话上下文',...retrievalStages.slice(1),'模型回答']:retrievalStages
   function report(){
     const t=trace
-    const counts=['快照',t.queries.length,t.raw.length,t.first.length,t.rounds.length?'+'+(t.passed.length-t.first.length):'跳过',t.timedOut?'超时':t.reranked?t.returned.length:'跳过',t.stop?'中断':t.final.length]
+    const labels=stages()
+    const counts=debugMode==='dialogue'
+      ?['快照',t.contextInfo?.used?'已补全':'未补全',t.queries.length,t.raw.length,t.first.length,t.rounds.length?'+'+(t.passed.length-t.first.length):'跳过',t.timedOut?'超时':t.reranked?t.returned.length:'跳过',t.stop?'中断':t.final.length,'回答']
+      :['快照',t.queries.length,t.raw.length,t.first.length,t.rounds.length?'+'+(t.passed.length-t.first.length):'跳过',t.timedOut?'超时':t.reranked?t.returned.length:'跳过',t.stop?'中断':t.final.length]
     return `<div class="rp-heading between wrap"><div><div class="inline"><h1>检索调试</h1><span class="token">离线示例</span><span id="rp-stale" hidden>${badge('待重新运行','warn')}</span></div>
-       <p class="note">${esc(t.policy)} · ${scopes[t.scope]} · ${esc(t.question)}</p></div>
+       <p class="note">${debugMode==='dialogue'?'正式对话调试':'独立检索'} · ${esc(t.policy)} · ${scopes[t.scope]} · ${esc(t.question)}</p></div>
       <div class="inline wrap"><span class="rp-time">${ic('clock',15)} 总耗时 <b>${t.total} ms</b></span></div></div>
-      <nav class="rp-stages" aria-label="检索阶段">${stages.map((title,i)=>`<button data-rp="step:${i}" aria-pressed="${i===stage}">
-       <span>${ic(['tune','search','db','filter','history','rank','check'][i],15)}${title}</span><span><b>${counts[i]}</b><small>${typeof counts[i]==='number'?(i===1?'组':'条'):''}</small><small>${t.times[i]?t.times[i]+' ms':'—'}</small></span></button>`).join('')}</nav>
+      <nav class="rp-stages" aria-label="检索阶段">${labels.map((title,i)=>`<button data-rp="step:${i}" aria-pressed="${i===stage}">
+       <span>${ic(stageIcon(title),15)}${title}</span><span><b>${counts[i]}</b><small>${typeof counts[i]==='number'?(title==='查询处理'?'组':'条'):''}</small><small>${stageTime(t,i)} ms</small></span></button>`).join('')}</nav>
       <div class="rp-report">${stageContents()}</div>`
+  }
+  function stageIcon(title){
+    return ({'请求参数':'tune','对话上下文':'chat','查询处理':'search','混合候选':'db','阈值筛选':'filter','一次回退':'history','重排序':'rank','最终召回':'check','模型回答':'chat'})[title]||'check'
+  }
+  function stageTime(t,index){
+    if(debugMode==='dialogue'){
+      if(index===1)return 3
+      if(index===8)return t.answerTime
+      return `${t.times[index>1?index-1:index]||0}`
+    }
+    return `${t.times[index]||0}`
   }
   const outcome=x=>!x.before?'距离超限':x.excluded||`已召回 · 第 ${x.finalRank} 条`
   function rank(x){
@@ -1316,19 +1410,48 @@ const retrievalDemo = (()=>{
   function snapshot(t){
     const d=t.d
     const params={query:t.question,scope:scopes[t.scope],method:'hybrid',results:d.results,overfetch_factor:d.factor,max_cosine_distance:d.distance,
-      query_expansion:d.expand,reranking:d.rerank,...(d.rerank?{reranker_service:'KNOWLEDGE_RERANKER_URL',candidate_limit:50,top_n:t.topN}:{})}
-    return `<div class="rp-scroll rp-request">${block('测试范围','tune',info('策略',esc(t.policy))+info('测试问题',esc(t.question))+info('检索方式','混合检索（向量 + 全文，RRF）')+info('范围',scopes[t.scope])+info('每路候选上限',`${d.results} × ${d.factor} = ${projected(d)}`)+info('RRF 平滑常数',60)+info('距离阈值',d.distance)+info('重排模型',d.rerank?esc(modelLabel()):'关闭')+(d.rerank?info('实际送入 / top_n',`${t.sent.length} / ${t.topN}`):''))}
+      query_expansion:d.expand,reranking:d.rerank,
+      ...(debugMode==='dialogue'?{conversation_history:t.contextInfo.history,retrieval_query:t.retrievalQuestion}:{}),
+      ...(d.rerank?{reranker_service:'KNOWLEDGE_RERANKER_URL',candidate_limit:50,top_n:t.topN}:{})}
+    return `<div class="rp-scroll rp-request">${block('测试范围','tune',info('策略',esc(t.policy))+info('测试问题',esc(t.question))+(debugMode==='dialogue'?info('会话历史轮数',dialogue.length)+info('上下文检索问题',esc(t.retrievalQuestion)):'')+info('检索方式','混合检索（向量 + 全文，RRF）')+info('范围',scopes[t.scope])+info('每路候选上限',`${d.results} × ${d.factor} = ${projected(d)}`)+info('RRF 平滑常数',60)+info('距离阈值',d.distance)+info('重排模型',d.rerank?esc(modelLabel()):'关闭')+(d.rerank?info('实际送入 / top_n',`${t.sent.length} / ${t.topN}`):''))}
       ${block('本次请求快照','code',`<pre>${esc(JSON.stringify(params,null,2))}</pre>`)}</div>`
   }
   function queryStage(t){
-    return `<div class="rp-scroll rp-request">${block('查询表达式','search',info('原始问题',esc(t.question))+info('扩展表达式',esc(t.queries[1]||(t.d.expand?'与原文相同，已去重':'未开启')))+info('对话历史','独立测试不读取会话上下文'))}
+    return `<div class="rp-scroll rp-request">${block('查询表达式','search',info('原始问题',esc(t.question))+(debugMode==='dialogue'?info('上下文补全后',esc(t.retrievalQuestion)):info('对话历史','独立测试不读取会话上下文'))+info('扩展表达式',esc(t.queries[1]||(t.d.expand?'与原文相同，已去重':'未开启'))))}
       ${block('送入检索','flow',t.queries.map((q,i)=>info(`查询 ${i+1}`,esc(q))).join('')+info('检索方式','向量检索与全文检索分别召回后融合')+info('单路候选上限',projected(t.d)))}</div>`
+  }
+  function contextStage(t){
+    const ctx=t.contextInfo
+    const recent=ctx.history.slice(-3)
+    const firstNumber=ctx.history.length-recent.length+1
+    const turns=recent.map((turn,index)=>info(`历史第 ${firstNumber+index} 轮`,
+      `<span class="rp-context-turn"><b>用户</b> ${esc(turn.user||'（空）')}<br><b>助手</b> ${esc(turn.assistant||'（空）')}</span>`)).join('')
+    return `<div class="rp-scroll rp-request">${block('会话上下文','chat',
+      info('上下文状态',ctx.used?'已将历史用户问题与当前问题组合':'当前问题独立进入检索')+
+      info('本轮问题',esc(t.question))+
+      info('最近助手回复',esc(ctx.latestAssistant||'无'))+
+      info('上下文检索表达式',esc(t.retrievalQuestion)))}
+      ${block('参与判断的历史','history',turns||empty('chat','暂无对话历史','添加历史轮次后，可以测试上下文补全。'))}</div>`
+  }
+  function answerStage(t){
+    const sources=t.answer.sources.map((source,index)=>`<div class="rp-answer-source">${action(`paragraph:${source.id}`,`<span class="rp-index">${index+1}</span><span><b>${esc(source.file)}</b><small>${esc(source.section)} · ${position(source)}</small><span class="rp-text">${esc(source.body)}</span></span>`,'','rp-source')}</div>`).join('')
+    return `<div class="rp-scroll rp-answer-view">
+      <section class="rp-answer-card"><div class="rp-answer-title">${ic('chat',17)}模型回答 <span class="token">离线模拟</span></div>
+        <p>${esc(t.answer.text)}</p>
+        <small>回答依据 ${t.answer.sources.length} 个最终召回分段 · 模拟生成耗时 ${t.answerTime} ms</small>
+      </section>
+      <section class="rp-block rp-answer-support"><h3>${ic('check',16)}回答依据</h3>${sources||empty('search','没有可引用的召回分段','检查本次检索结果后重新运行。')}</section>
+      <p class="rp-answer-disclaimer">${ic('info',14)}此处只模拟正式对话的检索与回答链路，不调用真实模型、会话 API 或生产数据。</p>
+    </div>`
   }
   const rankLabel=x=>x.vectorRank||'—'
   function stageContents(){
     const t=trace,d=t.d
-    if(stage===0)return snapshot(t)
-    if(stage===1)return queryStage(t)
+    if(debugMode==='dialogue'&&stage===1)return contextStage(t)
+    if(debugMode==='dialogue'&&stage===8)return answerStage(t)
+    const logicalStage=debugMode==='dialogue'&&stage>=2?stage-1:stage
+    if(logicalStage===0)return snapshot(t)
+    if(logicalStage===1)return queryStage(t)
     const rerankNote=t.reranked?`${esc(modelLabel())} · 送入 ${t.sent.length} 条 · 返回 ${t.returned.length} 条`:'未开启 · 沿用 RRF 排序'
     const fallNote=t.rounds.length?`阈值从 ${d.distance.toFixed(2)} 放宽至 ${t.limit.toFixed(2)} · 新增 ${t.rounds[0].count} 条`:
       t.first.length>=d.results?'首轮已达到召回数':'已放宽一次，仍未达到召回数'
@@ -1336,18 +1459,18 @@ const retrievalDemo = (()=>{
     const notes=[null,null,`向量 ${t.vectorRows.length} 条 · 全文 ${t.textRows.length} 条 · 合并后 ${t.raw.length} 条`,
       `RRF 融合后按距离 ≤ ${d.distance} 筛选 · 首轮保留 ${t.first.length} 条`,
       fallNote,rerankNote,finalNote]
-    const items=[null,null,t.raw,t.raw,t.rounds.length?t.raw.filter(x=>x.distance>d.distance&&x.distance<=t.limit):[],[...t.ordered,...t.passed.filter(x=>!t.ordered.includes(x))],t.final][stage]
-    const headers=[null,null,['向量排名','全文排名','RRF 得分'],['向量距离','RRF 得分','首轮筛选'],['向量距离','回退结果'],['重排得分','排名变化','最终结果'],['重排得分','最终排名']][stage]
+    const items=[null,null,t.raw,t.raw,t.rounds.length?t.raw.filter(x=>x.distance>d.distance&&x.distance<=t.limit):[],[...t.ordered,...t.passed.filter(x=>!t.ordered.includes(x))],t.final][logicalStage]
+    const headers=[null,null,['向量排名','全文排名','RRF 得分'],['向量距离','RRF 得分','首轮筛选'],['向量距离','回退结果'],['重排得分','排名变化','最终结果'],['重排得分','最终排名']][logicalStage]
     const rows=items.map((x,i)=>{
       const score=x.after?`<b class="rp-score">${x.score.toFixed(3)}</b>`:'—'
       const cells=[null,null,[x.vectorRank||'—',x.fulltextRank||'—',x.rrfScore.toFixed(5)],[x.distance.toFixed(3),x.rrfScore.toFixed(5),x.distance<=d.distance?badge('已保留','blue'):badge('距离超限','')],
         [x.distance.toFixed(3),x.round?badge('回退补入','blue'):badge('仍超限','')],
-        [score,x.after?rank(x):'—',badge(x.excluded||'已召回',x.finalRank?'good':'')],[score,x.finalRank]][stage]
+        [score,x.after?rank(x):'—',badge(x.excluded||'已召回',x.finalRank?'good':'')],[score,x.finalRank]][logicalStage]
       const source=action('paragraph:'+x.id,`<span class="rp-index">${i+1}</span><span><b>${esc(x.file)}</b><small>${contentType(x)} · ${esc(x.section)} · ${position(x)}</small><span class="rp-text">${esc(x.body)}</span></span>`,'','rp-source')
       return [source,...cells,action('detail:'+x.id,'查看详情','','link')]
     })
-    const noItems=stage===4&&!t.rounds.length?empty('history','未触发回退',notes[stage]):empty('search','暂无召回分段','请检查测试范围或距离阈值。')
-    return `<div class="rp-summary between wrap"><h3>${stages[stage]}</h3><span>${notes[stage]}</span></div>${items.length?table(['来源与首句',...headers,'操作'],rows,false):noItems}`
+    const noItems=logicalStage===4&&!t.rounds.length?empty('history','未触发回退',notes[logicalStage]):empty('search','暂无召回分段','请检查测试范围或距离阈值。')
+    return `<div class="rp-summary between wrap"><h3>${stages()[stage]}</h3><span>${notes[logicalStage]}</span></div>${items.length?table(['来源与首句',...headers,'操作'],rows,false):noItems}`
   }
   function tracePanel(t,x){
     const sent=x.before&&x.before<=t.sent.length
@@ -1411,6 +1534,11 @@ const retrievalDemo = (()=>{
     }
     if(el.id==='rp-query'){query=el.value;el.setCustomValidity('')}
     if(el.id==='rp-scope')scope=Number(el.value)
+    if(el.dataset.history){
+      const [index,role]=el.dataset.history.split(':')
+      if(dialogue[Number(index)])dialogue[Number(index)][role]=el.value
+      $('#rp-stale').hidden=false
+    }
     if(el.dataset.slider){
       const target=view.querySelector(`[data-param="${el.dataset.slider}"]`)
       target.value=el.value
@@ -1457,12 +1585,38 @@ const retrievalDemo = (()=>{
         p.saved={...p.draft};p.updated='刚刚';toast('策略已保存到本次预览');break
       case 'undo':p.draft={...p.saved};break
       case 'debug':if(!valid())return;pane='debug';updateTrial();break
+      case 'mode':
+        if(id==='dialogue'&&query===example)query=dialogueFollowUp
+        if(id==='single'&&query===dialogueFollowUp)query=example
+        debugMode=id
+        trace=simulate()
+        stage=debugMode==='dialogue'?8:trial.rerank?5:6
+        refresh()
+        return
+      case 'add-turn':
+        dialogue.push({user:'',assistant:''})
+        refresh()
+        view.querySelector(`[data-history="${dialogue.length-1}:user"]`)?.focus()
+        return
+      case 'remove-turn':
+        dialogue.splice(Number(id),1)
+        refresh()
+        $('#rp-stale').hidden=false
+        return
+      case 'load-dialogue':
+        dialogue=dialogueExample.map(turn=>({...turn}))
+        query=dialogueFollowUp
+        trace=simulate()
+        stage=8
+        refresh()
+        $('#rp-stale').hidden=false
+        return
       case 'apply':if(!valid())return;p.draft={...trial};pane='config';toast('参数已带回草稿');break
       case 'reset':trial={...p.draft};refresh();$('#rp-stale').hidden=false;return
       case 'run':
         $('#rp-query').setCustomValidity(query.trim()?'':'请输入测试问题')
         if(!$('#rp-query').reportValidity()||!valid())return
-        trace=simulate();stage=trace.timedOut||trace.reranked?5:6
+        trace=simulate();stage=debugMode==='dialogue'?8:trace.timedOut||trace.reranked?5:6
         $('.rp-main').innerHTML=report()
         if(smallScreen.matches)$('.rp-main').scrollIntoView({block:'start'})
         toast(trace.stop?'重排超时 · 测试已中断':'测试完成 · 示例结果');return
